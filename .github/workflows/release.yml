@@ -23,32 +23,44 @@ jobs:
 
   # Publishes with npm trusted publishing: npm accepts the job's GitHub OIDC
   # token for this repository and this workflow file, so no npm token is stored.
-  # The job builds github.sha, the commit npm names in the provenance, and
-  # publishes only when the release tag points at that commit.
+  # The job builds github.sha, the commit npm names in the provenance. Before it
+  # builds, it proves that commit is the release: the merge commit of the
+  # release PR, the commit the release tag points at, and a package.json whose
+  # version matches the tag.
   publish:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    # !cancelled(): release-please reports the release before it updates the
+    # next release PR. If that later step fails, the release still publishes.
+    if: ${{ !cancelled() && needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
       id-token: write
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
-      - name: Require the release tag to point at the commit this run was started for
+      - name: Require this commit to be the merged release PR, tagged as the release
         shell: bash
         env:
           TAG: ${{ needs.release-please.outputs.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          fail() {
+            echo "::error::$1 Nothing was published."
+            echo "::error::To publish $TAG: delete its GitHub release and tag, put the label 'autorelease: pending' back on its release PR, then re-run all jobs of the Release run for that PR's merge commit."
+            exit 1
+          }
+          version="$(jq -r .version package.json)"
+          [ "$TAG" = "v$version" ] || fail "$TAG does not match version $version in package.json at $GITHUB_SHA."
           git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
           tagged="$(git rev-parse "refs/tags/$TAG^{commit}")"
-          if [ "$tagged" != "$GITHUB_SHA" ]; then
-            echo "::error::$TAG points at $tagged, but this run was started for $GITHUB_SHA. Nothing was published."
-            echo "::error::To publish $TAG: delete the GitHub release and the tag $TAG, then re-run the Release run for $tagged."
-            exit 1
-          fi
+          [ "$tagged" = "$GITHUB_SHA" ] || fail "$TAG points at $tagged, but this run was started for $GITHUB_SHA."
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.GITHUB_SHA and (.head.ref | startswith("release-please--branches--main")) and .base.ref == "main")] | .[0].number // empty')"
+          [ -n "$pr" ] || fail "$GITHUB_SHA is not the merge commit of a release PR."
+          echo "Publishing $TAG from release PR #$pr at $GITHUB_SHA"
       - uses: pnpm/action-setup@v6
         with:
           version: 11.9.0

@@ -45,6 +45,7 @@ last release. Merging that PR tags the release, and the `publish` job in
 publishing. No npm token is stored anywhere. Do not edit `CHANGELOG.md` by
 hand.
 
-The `publish` job publishes only when the release tag points at the commit
-its run was started for. When it refuses, it prints how to publish the
-release from the right run.
+The `publish` job publishes only the merge commit of the release PR, and
+only when the release tag points at that commit and matches its
+`package.json` version. When it refuses, it prints how to publish the release
+from the right run.
