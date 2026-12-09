@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/dungle-scrubs/deep-research/compare/v0.2.0...v0.2.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** update zod, vitest and vite to close the Dependabot alerts ([#52](https://github.com/dungle-scrubs/deep-research/issues/52)) ([3cdaa64](https://github.com/dungle-scrubs/deep-research/commit/3cdaa6462eef040286a09d447eff10817c15350e))
+
 ## [0.2.0](https://github.com/dungle-scrubs/deep-research/compare/v0.1.0...v0.2.0) (2026-12-09)
 
 
