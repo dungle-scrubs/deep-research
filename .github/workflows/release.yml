@@ -3,9 +3,13 @@ name: Release
 on:
   push:
     branches: [main]
+  # Recovery only: run on a release tag (`gh workflow run release.yml --ref
+  # vX.Y.Z`) to publish a release whose push run did not publish it.
+  workflow_dispatch:
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -14,6 +18,7 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -23,17 +28,36 @@ jobs:
 
   # Publishes with npm trusted publishing: npm accepts the job's GitHub OIDC
   # token for this repository and this workflow file, so no npm token is stored.
+  # The job builds github.sha, the commit npm names in the provenance, and
+  # publishes only when that commit is the release's tagged commit.
   publish:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true') ||
+        (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
+      - name: Require the tagged commit to be the commit this run was started for
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          TAGGED_SHA: ${{ needs.release-please.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$TAGGED_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is tagged at $TAGGED_SHA, but this run was started for $GITHUB_SHA."
+            echo "::error::Publish it with: gh workflow run release.yml --ref $TAG"
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: ${{ github.sha }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.9.0

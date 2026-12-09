@@ -31,8 +31,9 @@ pre-push once installed (`pnpm exec lefthook install`).
   intelligence stays outside the tool.
 - New pipeline behavior needs a test that fails without it.
 - Commit messages: a conventional prefix (`feat:`, `fix:`, `docs:`, `chore:`)
-  and a plain imperative summary line; no agent co-author lines. The prefix
-  sets the next version (see Releases).
+  and a plain imperative summary line; no agent co-author lines. Only `feat:`,
+  `fix:` and breaking changes start a release; the prefix sets its version
+  (see Releases).
 - `main` is the only branch. PRs squash-merge and the branch deletes.
 
 ## Releases
@@ -43,3 +44,7 @@ last release. Merging that PR tags the release, and the `publish` job in
 `.github/workflows/release.yml` publishes the package to npm with trusted
 publishing. No npm token is stored anywhere. Do not edit `CHANGELOG.md` by
 hand.
+
+If a release is tagged but its publish job failed, publish the tag with
+`gh workflow run release.yml --ref vX.Y.Z`. The publish job prints that
+command when it refuses to run.
