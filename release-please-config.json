@@ -1,0 +1,8 @@
+{
+  "release-type": "node",
+  "include-component-in-tag": false,
+  "bootstrap-sha": "33432aaf21a18809d75232a908d5451becd08e10",
+  "packages": {
+    ".": {}
+  }
+}

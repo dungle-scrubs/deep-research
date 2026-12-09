@@ -30,5 +30,22 @@ pre-push once installed (`pnpm exec lefthook install`).
 - One concern per PR. The CLI never calls a model - keep it that way; caller
   intelligence stays outside the tool.
 - New pipeline behavior needs a test that fails without it.
-- Commit messages: plain imperative summary line; no agent co-author lines.
+- Commit messages: a conventional prefix (`feat:`, `fix:`, `docs:`, `chore:`)
+  and a plain imperative summary line; no agent co-author lines. `feat:` and
+  `fix:` start a release and set its version; `docs:` and `chore:` alone do
+  not (see Releases).
 - `main` is the only branch. PRs squash-merge and the branch deletes.
+
+## Releases
+
+release-please keeps a release PR open on `main`. It bumps the version in
+`package.json` and writes `CHANGELOG.md` from the commit prefixes since the
+last release. Merging that PR tags the release, and the `publish` job in
+`.github/workflows/release.yml` publishes the package to npm with trusted
+publishing. No npm token is stored anywhere. Do not edit `CHANGELOG.md` by
+hand.
+
+The `publish` job publishes only the merge commit of the release PR, and
+only when the release tag points at that commit and matches its
+`package.json` version. When it refuses, it prints how to publish the release
+from the right run.
