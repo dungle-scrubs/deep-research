@@ -63,7 +63,6 @@ interface Item {
   readonly id: string;
   readonly tier: number;
   readonly refs: readonly Link[];
-  readonly final: string;
 }
 interface Pair {
   readonly claimId: string;
@@ -81,10 +80,9 @@ const pair = (claimId: string, url: string, verdict = "not-found"): Pair => ({
   url,
   verdict,
 });
-const item = (id: string, tier: number, final: string, ...refs: Link[]): Item => ({
+const item = (id: string, tier: number, ...refs: Link[]): Item => ({
   id,
   tier,
-  final,
   refs,
 });
 const a = "c001",
@@ -94,11 +92,7 @@ const cases: Scenario[] = [];
 for (const reverse of [false, true]) {
   const order = <T>(rows: T[]): T[] => (reverse ? rows.reverse() : rows);
   for (const offline of [[], [summary], [paper, summary]]) {
-    const claims = order([
-      item(a, 3, offline.includes(paper) ? "unreachable" : "not-found", "paper"),
-      item(b, 1, offline.includes(summary) ? "unreachable" : "single-source", "summary"),
-      item(c, 1, "skipped", "gauge"),
-    ]);
+    const claims = order([item(a, 3, "paper"), item(b, 1, "summary"), item(c, 1, "gauge")]);
     cases.push({
       name: `shared ${offline.length} offline reverse=${reverse}`,
       claims,
@@ -108,7 +102,7 @@ for (const reverse of [false, true]) {
   }
   cases.push({
     name: `two claims on one page reverse=${reverse}`,
-    claims: order([item(a, 1, "verified", "paper", "gauge"), item(b, 1, "not-found", "repeated")]),
+    claims: order([item(a, 1, "paper", "gauge"), item(b, 1, "repeated")]),
     pairs: order([pair(a, paper, "supported"), pair(b, paper), pair(a, third, "supported")]),
     offline: [],
   });
@@ -116,10 +110,7 @@ for (const reverse of [false, true]) {
     const shared = ref === "summary";
     cases.push({
       name: `${ref} reverse=${reverse}`,
-      claims: [
-        item(a, 2, shared ? "single-source" : "not-found", ...order<Link>(["paper", ref])),
-        item(b, 2, "misrepresented", "gauge"),
-      ],
+      claims: [item(a, 2, ...order<Link>(["paper", ref])), item(b, 2, "gauge")],
       offline: [],
       pairs: order([
         pair(a, paper),
@@ -334,13 +325,31 @@ oracleProperty({
   ],
 });
 
+// The paper, its fragment and its summary describe one study. The gauge
+// is independent. Count support across studies after all pairs resolve.
+function resolved(s: Scenario, claim: Item): string {
+  const pairs = s.pairs.filter((p) => p.claimId === claim.id);
+  const available = pairs.filter((p) => !s.offline.includes(p.url));
+  const studies = new Set(
+    available
+      .filter((p) => p.verdict === "supported")
+      .map((p) => (p.url === summary ? paper : p.url)),
+  );
+  if (studies.size) return studies.size === 1 ? "single-source" : "verified";
+  if (available.some((p) => p.verdict === "contradicts")) return "misrepresented";
+  if (pairs.some((p) => p.verdict === "skipped")) return "skipped";
+  return available.length ? "not-found" : "unreachable";
+}
+
 function progress(s: Scenario, n: number): unknown {
   const pending = s.pairs.slice(n);
   const coverage: Record<string, Record<string, number>> = {};
   let unreachable = 0;
   const statuses: string[] = [];
   for (const claim of s.claims) {
-    const status = pending.some((pair) => pair.claimId === claim.id) ? "pending" : claim.final;
+    const status = pending.some((pair) => pair.claimId === claim.id)
+      ? "pending"
+      : resolved(s, claim);
     const key = `tier${claim.tier}`;
     coverage[key] ??= {};
     const tier = coverage[key];
@@ -471,14 +480,14 @@ type Phase = "open" | "complete" | "recovered";
 interface Variation {
   readonly name: string;
   readonly file: string;
-  readonly valid: boolean;
+  readonly identity?: "final-url-v1";
   readonly phase: Phase;
 }
 const histories: Variation[] = [];
 for (const phase of ["open", "complete"] as const) {
   for (const file of [matrixPath, claimsPath, ledgerPath, verdictPath]) {
     for (const name of ["missing", "truncated", "wrong shape"])
-      histories.push({ file, phase, name, valid: false });
+      histories.push({ file, phase, name });
   }
   for (const [file, names] of [
     [
@@ -528,26 +537,34 @@ for (const phase of ["open", "complete"] as const) {
     [verdictPath, ["different quote"]],
     [pagePath, ["missing", "empty", "rate changed", "negation added", "unrelated"]],
   ] as const)
-    for (const name of names) histories.push({ file, phase, name, valid: false });
+    for (const name of names) histories.push({ file, phase, name });
   for (const [file, name] of [
     [ledgerPath, "reordered"],
     [claimsPath, "reordered"],
     [pagePath, "case spacing"],
     [pagePath, "short gap"],
   ] as const)
-    histories.push({ file, phase, name, valid: true });
+    histories.push({ file, phase, name });
 }
 for (const name of ["missing", "truncated", "dropped row", "previous ledger", "duplicate last"])
-  histories.push({ phase: "recovered", name, file: ledgerPath, valid: false });
+  histories.push({ phase: "recovered", name, file: ledgerPath });
 
+for (const identity of ["final-url-v1", undefined] as const) {
+  histories.push(
+    { file: matrixPath, name: "no locators", phase: "complete", identity },
+    { file: statePath, name: "no history", phase: "complete", identity },
+  );
+}
 histories.push(
-  { file: matrixPath, name: "modern missing locators", phase: "complete", valid: false },
-  { file: statePath, name: "modern missing history", phase: "complete", valid: false },
-  { file: matrixPath, name: "legacy locators", phase: "complete", valid: true },
-  { file: statePath, name: "legacy state", phase: "complete", valid: true },
-  { file: statePath, name: "premature completion", phase: "open", valid: false },
-  { file: statePath, name: "missing partial history", phase: "open", valid: false },
+  { file: statePath, name: "premature completion", phase: "open" },
+  { file: statePath, name: "no history", phase: "open" },
 );
+
+function readable({ name, file, phase, identity }: Variation): boolean {
+  if (name === "no history" || name === "no locators") return !identity && phase === "complete";
+  if (file === pagePath) return name === "case spacing" || name === "short gap";
+  return (file === ledgerPath || file === claimsPath) && name === "reordered";
+}
 
 function changedBytes({ name, file }: Variation, prior: string): string | null {
   if (name === "missing") return null;
@@ -577,8 +594,7 @@ function changedBytes({ name, file }: Variation, prior: string): string | null {
       case "empty":
         data.claims = [];
         break;
-      case "modern missing locators":
-      case "legacy locators":
+      case "no locators":
         for (const item of data.claims) for (const source of item.citations) delete source.locator;
         break;
       case "invalid timestamp":
@@ -678,12 +694,7 @@ function changedBytes({ name, file }: Variation, prior: string): string | null {
         break;
     }
   } else if (file === statePath) {
-    if (
-      name === "modern missing history" ||
-      name === "legacy state" ||
-      name === "missing partial history"
-    )
-      delete data.verdictBatches;
+    if (name === "no history") delete data.verdictBatches;
     else if (name === "premature completion") {
       data.step = "briefing";
       data.completed.push("verdicts");
@@ -696,7 +707,7 @@ function seedIntegrity(phase: Phase): string {
   const recovered = phase === "recovered";
   const run = setup({
     name: phase,
-    claims: [item(a, 2, "single-source", "paper"), item(b, 3, "not-found", "gauge")],
+    claims: [item(a, 2, "paper"), item(b, 3, "gauge")],
     pairs: [pair(a, paper), pair(b, third)],
     offline: recovered ? [paper] : [],
   });
@@ -809,22 +820,22 @@ oracleProperty({
     limits: `${limits} One damaged file per history, including a recovered source with retained text.`,
   },
   histories: { enumerated: histories, states: ["open", "complete", "recovered"] },
-  label: (v) => `${v.phase} ${v.file} ${v.name}`,
+  label: (v) => `${v.phase} ${v.file} ${v.name} ${v.identity ?? "unmarked"}`,
   model: (v) => {
     const healthy = v.phase === "recovered" ? "review" : "ready";
-    return [healthy, v.valid ? healthy : "withheld", healthy];
+    return [healthy, readable(v) ? healthy : "withheld", healthy];
   },
   reached: (v) => [v.phase],
   async driver(v, observe) {
     const run = seedIntegrity(v.phase);
     try {
-      if (v.name.startsWith("modern ")) {
+      if (v.identity) {
         const state = join(run, statePath);
         writeFileSync(
           state,
           JSON.stringify({
             ...JSON.parse(readFileSync(state, "utf8")),
-            documentIdentity: "final-url-v1",
+            documentIdentity: v.identity,
           }),
         );
       }

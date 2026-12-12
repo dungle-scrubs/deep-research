@@ -122,11 +122,10 @@ interface Example {
   readonly label: string;
   readonly page: string;
   readonly quote?: string;
-  readonly legal: boolean;
 }
 const examples: Example[] = [];
-function example(label: string, page: string, quote: string | undefined, legal: boolean): void {
-  examples.push({ label, page: `${page} ${original}`, quote, legal });
+function example(label: string, page: string, quote: string | undefined): void {
+  examples.push({ label, page: `${page} ${original}`, quote });
 }
 for (const number of ["5.2", "5,2", "52", "-52", "5.3", "1,024", "1024", "٥٫٢", "٥٢"]) {
   for (const quote of new Set([number, number.replace(/\p{P}/gu, ""), "52"])) {
@@ -134,7 +133,6 @@ for (const number of ["5.2", "5,2", "52", "-52", "5.3", "1,024", "1024", "٥٫٢
       `${number} as ${quote}`,
       `The annual rate was ${number} percent.`,
       `The annual rate was ${quote} percent.`,
-      number === quote,
     );
   }
 }
@@ -148,13 +146,11 @@ for (const [number, part] of [
     `prefix ${number} ${part}`,
     `The annual rate was ${number} percent`,
     `The annual rate was ${part}`,
-    false,
   );
   example(
     `suffix ${number} ${part}`,
     `The annual rate was ${number} percent of sales`,
     `${part} percent of sales`,
-    false,
   );
 }
 for (const gap of [
@@ -170,25 +166,19 @@ for (const gap of [
 ]) {
   const prefix = "The intervention did";
   const suffix = "reduce total waste";
-  example(
-    `gap ${gap}`,
-    `${prefix} ${gap} ${suffix}.`,
-    `${prefix} ${suffix}`,
-    !/\b(no|not|never)\b/i.test(gap),
-  );
-  example(`exact ${gap}`, `${prefix} ${gap} ${suffix}.`, `${prefix} ${gap} ${suffix}`, true);
+  example(`gap ${gap}`, `${prefix} ${gap} ${suffix}.`, `${prefix} ${suffix}`);
+  example(`exact ${gap}`, `${prefix} ${gap} ${suffix}.`, `${prefix} ${gap} ${suffix}`);
 }
 for (const count of [0, 1, 5, 6, 7, 9]) {
   example(
     `gap size ${count}`,
     `Rain gauges ${"extra ".repeat(count)}disappeared`,
     "rain gauges disappeared",
-    count + 3 <= 3 * 3,
   );
 }
 for (const n of [14, 15, 16, 17]) {
   const text = "𐐀".repeat(n);
-  example(`code points ${n}`, text, text, n >= 16);
+  example(`code points ${n}`, text, text);
 }
 for (const [page, quote] of [
   ["5.2", ".2"],
@@ -204,50 +194,65 @@ for (const [page, quote] of [
     `fraction ${page} as ${quote}`,
     `Rate ${page} percent of sales`,
     `${quote} percent of sales`,
-    page === quote,
   );
 }
 example(
   "later complete number",
   "5.2 percent of sales and 2 percent of sales",
   "2 percent of sales",
-  true,
 );
-example("folding", "Straße und große Wirkungen.", "STRASSE UND GROSSE WIRKUNGEN", true);
-example(
-  "collapse",
-  "The “ANNUAL”    rate\nwas 5.2 percent.",
-  "the annual rate was 5.2 percent",
-  true,
-);
+example("folding", "Straße und große Wirkungen.", "STRASSE UND GROSSE WIRKUNGEN");
+example("collapse", "The “ANNUAL”    rate\nwas 5.2 percent.", "the annual rate was 5.2 percent");
 example(
   "reused token",
   "The treatment reduced turnover",
   "The treatment treatment reduced turnover",
-  false,
 );
-example("reverse", "The treatment reduced turnover", "Turnover reduced treatment", false);
-example("partial token", "The treatment reduced turnover", "reatment reduced turnover", true);
+example("reverse", "The treatment reduced turnover", "Turnover reduced treatment");
+example("partial token", "The treatment reduced turnover", "reatment reduced turnover");
 example(
   "another start",
   "Rain did not decrease runoff. Rain did decrease annual runoff.",
   "Rain did decrease runoff",
-  true,
 );
-example(
-  "starts with number and ends inside word",
-  "5.2 percent of sales",
-  "5.2 percent of sale",
-  true,
-);
+example("starts with number and ends inside word", "5.2 percent of sales", "5.2 percent of sale");
 example(
   "ends with number and starts inside word",
   "Annual sales increased to 5.2",
   "nnual sales increased to 5.2",
-  true,
 );
-example("no quote", "", undefined, false);
-example("punctuation", "", "!".repeat(18), false);
+example("no quote", "", undefined);
+example("punctuation", "", "!".repeat(18));
+// Exhaustively try contiguous spans and ordered token windows on these short
+// pages. A number, including its sign and decimal separator, is indivisible.
+function grounded({ page, quote }: Example): boolean {
+  const words = (text: string): string[] =>
+    text.toUpperCase().match(/-?(?:\p{N}+(?:[.,٫]\p{N}+)*|[.,٫]\p{N}+)|\p{L}+/gu) ?? [];
+  const source = words(page);
+  const wanted = words(quote ?? "");
+  if ([...wanted.join(" ")].length < 16) return false;
+  const numeral = (word: string): boolean => /\p{N}/u.test(word);
+  for (let start = 0; start < source.length; start++) {
+    const contiguous = wanted.every((word, i) => {
+      const token = source[start + i];
+      if (!token) return false;
+      if (numeral(token) || numeral(word)) return token === word;
+      if (wanted.length === 1) return token.includes(word);
+      if (i === 0) return token.endsWith(word);
+      if (i === wanted.length - 1) return token.startsWith(word);
+      return token === word;
+    });
+    if (contiguous) return true;
+    const window = source.slice(start, start + 3 * wanted.length);
+    let matched = 0;
+    for (const token of window) {
+      if (token === wanted[matched]) matched++;
+      else if (["NO", "NOT", "NEVER"].includes(token)) break;
+      if (matched === wanted.length) return true;
+    }
+  }
+  return false;
+}
 oracleProperty({
   id: "quote",
   owns: ["src/verdicts.ts#quoteIssues"],
@@ -260,8 +265,8 @@ oracleProperty({
   },
   histories: { enumerated: examples, states: ["accept", "repair"] },
   label: (t) => t.label,
-  model: (t) => (t.legal ? ["accepted"] : ["rejected", "accepted"]),
-  reached: (t) => [t.legal ? "accept" : "repair"],
+  model: (t) => (grounded(t) ? ["accepted"] : ["rejected", "accepted"]),
+  reached: (t) => [grounded(t) ? "accept" : "repair"],
   async driver(t, observe) {
     const run = setup(t.page);
     try {
@@ -982,6 +987,9 @@ oracleProperty({
 // that support. Restoring the original input must permit the same submission.
 const changes = [
   "missing history",
+  "older state",
+  "substituted decision",
+  "changed verdicts",
   "legacy statement",
   "lost projection",
   "statement",
@@ -995,6 +1003,9 @@ function isLater(t: (typeof changes)[number]): boolean {
     "statement",
     "locator",
     "missing history",
+    "older state",
+    "substituted decision",
+    "changed verdicts",
     "legacy statement",
     "lost projection",
   ].includes(t);
@@ -1023,6 +1034,45 @@ oracleProperty({
         submit(run, [{ claimId: "c002", url: b, verdict: "supported", quote: original }]).code !== 0
       ) {
         observe("batch", "setup failed");
+        return;
+      }
+      if (t === "older state" || t === "substituted decision" || t === "changed verdicts") {
+        const verdicts = join(run, "steps/verdicts.json");
+        const state = join(run, "state/state.json");
+        const first = readFileSync(state, "utf8");
+        const conflict = { claimId: "c002", conflict: true, note: "synthetic disagreement" };
+        if (submit(run, [conflict]).code !== 0) {
+          observe("batch", "second batch failed");
+          return;
+        }
+        const file = t === "changed verdicts" ? verdicts : state;
+        const saved = readFileSync(file, "utf8");
+        if (t === "older state") writeFileSync(state, first);
+        else if (t === "substituted decision") {
+          const data = JSON.parse(saved);
+          data.verdictBatches[0][0].verdict = "skipped";
+          writeFileSync(state, JSON.stringify(data));
+        } else writeFileSync(verdicts, JSON.stringify(JSON.parse(saved).slice(0, 1)));
+        const before = snapshot(run);
+        const result = submit(run, batch);
+        observe(
+          "batch",
+          result?.code === 4 &&
+            result.envelope.errors[0]?.startsWith("E401:") &&
+            isDeepStrictEqual(before, snapshot(run))
+            ? "retained"
+            : "lost history",
+        );
+        writeFileSync(file, saved);
+        const repaired = submit(run, batch);
+        observe(
+          "batch",
+          repaired?.code === 0 &&
+            repaired.envelope.step === "briefing" &&
+            JSON.parse(readFileSync(verdicts, "utf8")).length === 3
+            ? "accepted"
+            : "blocked",
+        );
         return;
       }
       if (t === "lost projection") {
@@ -1173,15 +1223,20 @@ oracleProperty({
     const attempts: string[] = [];
     const originalMove = fs.renameSync,
       originalWrite = fs.writeFileSync;
+    const directories = vi.spyOn(fs, "mkdtempSync");
+    const staged = (target: unknown): boolean =>
+      directories.mock.results.some(
+        ({ value }) => typeof value === "string" && String(target).startsWith(`${value}/`),
+      );
     const interrupt = (target: unknown): void => {
       if (
         mode === "staging failure" &&
-        String(target).includes("/.retry-") &&
+        staged(target) &&
         String(target).endsWith("fetch-ledger.json")
       )
         throw new Error("simulated staging failure");
       if (
-        String(target).includes("/.retry-") &&
+        staged(target) &&
         (((mode === "staged text" || mode === "scraper text") && String(target).endsWith(".txt")) ||
           (mode === "staged raw" && String(target).endsWith(".raw")))
       )
@@ -1255,11 +1310,10 @@ oracleProperty({
       if (mode === "staged read") {
         const read = fs.readFileSync;
         vi.spyOn(fs, "readFileSync").mockImplementation((path, opts) => {
-          if (String(path).includes("/.retry-") && String(path).endsWith("fetch-ledger.json"))
+          if (staged(path) && String(path).endsWith("fetch-ledger.json"))
             throw new Error("simulated read failure");
           return read(path, opts);
         });
-        syncBuiltinESMExports();
       }
       const failed = [
         "write failure",
@@ -1277,14 +1331,16 @@ oracleProperty({
           interrupt(path);
           originalWrite(path, data, opts);
         });
-        syncBuiltinESMExports();
       }
+      syncBuiltinESMExports();
       const result = await cmdRetryFetch(run, mode === "drive");
       if (!result.envelope.ok) {
         const error = result.envelope.errors[0] ?? "";
         const safe =
           before === snap() &&
-          !fs.readdirSync(run).some((name) => name.startsWith(".retry-")) &&
+          !directories.mock.results.some(
+            ({ value }) => typeof value === "string" && existsSync(value),
+          ) &&
           (failed
             ? mode === "scraper text"
               ? attempts.some((x) => x.endsWith("robots.txt"))

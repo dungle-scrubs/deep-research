@@ -4,7 +4,7 @@ import { fail, type HandlerResult, ok } from "../envelope.js";
 import { completeLedger, readLedger } from "../fetch.js";
 import type { StepContext } from "../handlers.js";
 import { publishFiles } from "../publication.js";
-import { inspectEvidence } from "../reader-evidence.js";
+import { inspectEvidence, readAcceptedVerdicts } from "../reader-evidence.js";
 import { runLayout } from "../rundir.js";
 import { writeState } from "../state.js";
 import { countBy, errorMessage } from "../util.js";
@@ -25,9 +25,14 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
       ]);
     }
     const batches = state.verdictBatches ?? [];
-    if (state.acceptedClaimsHash && !batches.length) {
+    const hasHistory =
+      batches.length ||
+      state.acceptedClaimsHash ||
+      fs.existsSync(layout.step("verdicts.json")) ||
+      fs.existsSync(layout.matrixFile);
+    if (hasHistory && !readAcceptedVerdicts(runDir, state)) {
       return fail(4, runDir, "verdicts", [
-        "E401: Restore verdict batch history in state/state.json before submitting verdicts.",
+        "E401: Restore state/state.json and steps/verdicts.json from the same accepted batch before submitting verdicts.",
       ]);
     }
     const batch = batches.length + 1;

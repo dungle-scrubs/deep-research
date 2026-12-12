@@ -222,7 +222,10 @@ const rules = {
       .every((c) => r.rows.some(([id]) => id === c.id)) &&
     r.rows.every(([id, , label]) => {
       const claim = claims.find((c) => c.id === id);
-      const value = label.replace(/ (?:source-not-checked|\(source-not-checked\))$/, "");
+      const value = label.replace(
+        /(?:[;/]\s*| )(?:source-not-checked|\(source-not-checked\))$/,
+        "",
+      );
       return (
         claim?.status === label ||
         ((value === "skipped" || value === "unreachable") && claim?.status === value)
@@ -284,6 +287,16 @@ for (const c of claims.filter((c) => !used.some((s) => s === c.status))) {
           rows: [...standard.rows, [c.id, url, `${c.status} ${suffix}`, ""]],
         }),
       );
+  if (c.status === "skipped" || c.status === "unreachable") {
+    for (const separator of ["/", "; "]) {
+      for (const suffix of ["source-not-checked", "verified/source-not-checked"])
+        status.push(
+          trial(`${c.id} ${separator}${suffix}`, {
+            rows: [...standard.rows, [c.id, url, `${c.status}${separator}${suffix}`, ""]],
+          }),
+        );
+    }
+  }
   for (const label of [c.status, ...used])
     status.push(
       trial(`${c.id} as ${label}`, { rows: [...standard.rows, [c.id, url, label, note]] }),
@@ -888,7 +901,7 @@ const matrixFile = "state/matrix.json",
 const stateFile = "state/state.json",
   verdictFile = "steps/verdicts.json",
   claimFile = "steps/claims.json";
-const badEvidence = [
+const evidenceEdits = [
   [firstPage, "number"],
   [otherPage, "negation"],
   [firstPage, "missing"],
@@ -917,8 +930,7 @@ const badEvidence = [
   [ledgerFile, "hash"],
   [stateFile, "history"],
   [stateFile, "no derivation"],
-] as const;
-const goodEvidence = [
+
   [firstPage, "spacing"],
   [firstPage, "short gap"],
   [claimFile, "reordered"],
@@ -929,23 +941,27 @@ const goodEvidence = [
 interface Publication {
   readonly file: string;
   readonly change: string;
-  readonly damaged: boolean;
+
   readonly prior: boolean;
   readonly report: "valid" | "missing" | "unrelated";
   readonly reportFirst: boolean;
 }
+// Layout and harmless wording changes leave the accepted evidence intact.
+// These unmarked runs also predate stored history and matrix locators.
+function preservesEvidence({ file, change }: Pick<Publication, "file" | "change">): boolean {
+  if (file.startsWith("fetched/")) return change === "spacing" || change === "short gap";
+  if (file === claimFile || file === ledgerFile) return change === "reordered";
+  return (file === matrixFile || file === stateFile) && change === "legacy";
+}
 const publications: Publication[] = [];
 for (const prior of [false, true]) {
-  for (const [file, change] of badEvidence)
-    publications.push({ file, change, damaged: true, prior, report: "valid", reportFirst: false });
-  for (const [file, change] of goodEvidence)
-    publications.push({ file, change, damaged: false, prior, report: "valid", reportFirst: false });
+  for (const [file, change] of evidenceEdits)
+    publications.push({ file, change, prior, report: "valid", reportFirst: false });
   for (const report of ["missing", "unrelated"] as const)
     for (const reportFirst of [false, true])
       publications.push({
         file: firstPage,
         change: "number",
-        damaged: true,
         prior,
         report,
         reportFirst,
@@ -1135,12 +1151,12 @@ oracleProperty({
       t.reportFirst ? "report first" : "evidence first",
     ].join(" "),
   model: (t) => [
-    ...(t.damaged ? ["evidence"] : []),
+    ...(!preservesEvidence(t) ? ["evidence"] : []),
     ...(t.report === "valid" ? [] : [t.reportFirst ? "evidence" : "report"]),
     "published",
     "closed",
   ],
-  reached: (t) => [t.report !== "valid" ? "both" : t.damaged ? "damaged" : "valid"],
+  reached: (t) => [t.report !== "valid" ? "both" : !preservesEvidence(t) ? "damaged" : "valid"],
   async driver(t, observe) {
     const run = mkdtempSync(join(tmpdir(), "dr-publish-"));
     try {
@@ -1168,7 +1184,7 @@ oracleProperty({
         repairReport();
         await attempt();
       }
-      if (t.damaged) {
+      if (!preservesEvidence(t)) {
         writeFileSync(target, original);
         await attempt();
       }
@@ -1203,19 +1219,17 @@ oracleProperty({
 interface ResumeCase {
   readonly file: string;
   readonly change: string;
-  readonly valid: boolean;
+
   readonly alsoReport?: boolean;
   readonly oldExport?: boolean;
 }
 const resumeCases: ResumeCase[] = [
-  ...badEvidence.map(([file, change]) => ({ file, change, valid: false })),
-  ...goodEvidence.map(([file, change]) => ({ file, change, valid: true })),
-  { file: firstPage, change: "number", valid: false, alsoReport: true },
+  ...evidenceEdits.map(([file, change]) => ({ file, change })),
+  { file: firstPage, change: "number", alsoReport: true },
 ];
 for (const file of ["report.md", "sources.md", "citations.json"]) {
-  for (const change of ["missing", "empty", "truncated"])
-    resumeCases.push({ file, change, valid: false });
-  resumeCases.push({ file, change: "formatting", valid: true });
+  for (const change of ["missing", "empty", "truncated"]) resumeCases.push({ file, change });
+  resumeCases.push({ file, change: "formatting" });
 }
 for (const [file, changes] of [
   ["report.md", ["unrelated", "missing heading", "wrong status"]],
@@ -1238,18 +1252,39 @@ for (const [file, changes] of [
     ],
   ],
 ] as const)
-  for (const change of changes) resumeCases.push({ file, change, valid: false });
+  for (const change of changes) resumeCases.push({ file, change });
 resumeCases.push(
-  { file: "citations.json", change: "old format", valid: false },
-  { file: "citations.json", change: "formatting", oldExport: true, valid: true },
-  { file: "citations.json", change: "locator", oldExport: true, valid: false },
-  { file: "citations.json", change: "run path", oldExport: true, valid: false },
-  { file: "citations.json", change: "unfetched", oldExport: true, valid: false },
-  { file: "citations.json", change: "timestamp", valid: true },
-  { file: "report.md", change: "prose", valid: true },
+  { file: "citations.json", change: "old format" },
+  { file: "citations.json", change: "formatting", oldExport: true },
+  { file: "citations.json", change: "locator", oldExport: true },
+  { file: "citations.json", change: "run path", oldExport: true },
+  { file: "citations.json", change: "unfetched", oldExport: true },
+  { file: "citations.json", change: "timestamp" },
+  { file: "report.md", change: "prose" },
 );
 
+for (const separator of ["/", "; "]) {
+  for (const label of ["skipped", "verified"])
+    resumeCases.push({
+      file: "report.md",
+      change: `${label}${separator}source-not-checked`,
+      oldExport: true,
+    });
+}
+function preservesResult(t: ResumeCase): boolean {
+  if (t.file.includes("/")) return preservesEvidence(t);
+  if (t.change === "formatting") return true;
+  if (t.file === "report.md") {
+    if (t.change === "prose") return true;
+    const [status, caveat] = t.change.split(/[;/]\s*/);
+    return status === "skipped" && caveat === "source-not-checked";
+  }
+  return t.file === "citations.json" && t.change === "timestamp";
+}
+
 function changeResumeFile(t: ResumeCase, raw: string): string | null {
+  if (t.file === "report.md" && t.change.endsWith("source-not-checked"))
+    return raw.replace("| skipped | skipped source-not-checked |", `| ${t.change} | |`);
   if (t.file.includes("/") || ["missing", "empty", "truncated"].includes(t.change))
     return alterEvidence(t, raw);
   if (t.file !== "citations.json") {
@@ -1401,8 +1436,8 @@ oracleProperty({
     [t.file, t.change, t.oldExport ? "0.2.1" : "", t.alsoReport ? "with bad report" : ""]
       .join(" ")
       .trim(),
-  model: (t) => ["passed", t.valid ? "passed" : "repair", "passed"],
-  reached: (t) => [t.valid ? "valid" : t.file.includes("/") ? "evidence" : "outputs"],
+  model: (t) => ["passed", preservesResult(t) ? "passed" : "repair", "passed"],
+  reached: (t) => [preservesResult(t) ? "valid" : t.file.includes("/") ? "evidence" : "outputs"],
   async driver(t, observe) {
     const run = mkdtempSync(join(tmpdir(), "dr-resume-"));
     const worker = vi.spyOn(hcn, "runHcn").mockRejectedValue(new Error("unexpected worker"));
@@ -1467,7 +1502,7 @@ oracleProperty({
       if (
         changed === original ||
         (t.file === "citations.json" &&
-          !t.valid &&
+          t.change !== "formatting" &&
           changed &&
           !["truncated", "null"].includes(t.change) &&
           isDeepStrictEqual(JSON.parse(changed), JSON.parse(original)))

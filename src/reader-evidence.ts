@@ -43,6 +43,25 @@ const claimsFile = "steps/claims.json";
 const verdictFile = "steps/verdicts.json";
 const stateFile = "state/state.json";
 
+/** A stale state file must not replace more recent accepted decisions.
+ * Only completed legacy runs may rely on the verdict file alone. */
+export function readAcceptedVerdicts(
+  runDir: string,
+  state: RunState,
+): readonly VerdictEntry[] | null {
+  let saved: unknown;
+  try {
+    saved = JSON.parse(readFileSync(runLayout(runDir).step("verdicts.json"), "utf8"));
+  } catch {
+    return null;
+  }
+  const parsed = verdictsFileSchema.safeParse(saved);
+  if (!parsed.success) return null;
+  const accepted = state.verdictBatches?.flat();
+  if (!accepted) return state.step !== "verdicts" && !state.documentIdentity ? parsed.data : null;
+  return isDeepStrictEqual(accepted, parsed.data) ? accepted : null;
+}
+
 /** Compare the saved projection to the accepted batches. During a retry the
  * matrix still describes the old page, until a new batch revalidates it. */
 export function inspectEvidence(runDir: string, state: RunState): Inspection {
@@ -139,18 +158,8 @@ export function inspectEvidence(runDir: string, state: RunState): Inspection {
       ordered.push({ ...claim, citations });
     }
 
-    file = verdictFile;
-    const parsed = verdictsFileSchema.safeParse(
-      JSON.parse(readFileSync(layout.step("verdicts.json"), "utf8")),
-    );
-    if (!parsed.success) return damaged(file, "invalid verdict records");
-    const accepted = state.verdictBatches?.flat();
-    if (
-      ((open || state.documentIdentity) && !accepted) ||
-      (accepted && !isDeepStrictEqual(accepted, parsed.data))
-    )
-      return damaged(`${stateFile} / ${verdictFile}`, "verdict history disagrees");
-    const verdicts = accepted ?? parsed.data;
+    const verdicts = readAcceptedVerdicts(runDir, state);
+    if (!verdicts) return damaged(`${stateFile} / ${verdictFile}`, "verdict history disagrees");
     if (!open && unresolvedPairs(claims, verdicts) > 0)
       return damaged(`${stateFile} / ${verdictFile}`, "run advanced with unresolved verdicts");
     file = matrixFile;

@@ -8,6 +8,8 @@ This record covers the seven oracle suites in this revision. The comparison buil
 - With usage and tool-result events around the main reply, 0.2.1 rejected the stream. The new CLI kept the reply. Treating a child assistant as the main one failed 24 of the original 141 worker checks.
 - On the first review build, changing a supported statement or locator before the next batch carried its old support forward. Removing the ledger also allowed a final batch of skips. The corrected CLI returned E401 for each and advanced the unchanged control. Failed retry writes now leave the retained page and ledger intact.
 - The first review build accepted a discarded claim as verified and omitted the warning on an unreachable citation beside a working one. The table histories check each row, including rows before and after a valid one.
+- The second review build refused completed 0.2.1 reports with `skipped/source-not-checked` or `skipped; source-not-checked`. Both now reopen without changing the saved report. A verified label on a skipped claim still fails.
+- Restoring the first of two accepted batches in state used to erase the second decision on the next submission. The CLI now stops when the saved verdicts disagree. Restoring the matching state allows the third batch to proceed.
 
 ## Checklist for @tanstack/oracles 0.0.7
 
@@ -38,7 +40,7 @@ The initial 18-file run tried 2,173 changes. The laws caught 1,758, left 154 gap
 
 A separate five-file sample after the first repairs caught 221 of 300 mutations, with 65 gaps and 14 in functions outside the selected laws. It included the acquisition engine, which the initial run omitted. The two totals cannot measure improvement. Added histories now cover a missing projection, a legacy batch with edited claims and inline report caveats.
 
-A focused rerun caught all 12 selected changes to batch admission and inline status checks. That result applies only to these mutation IDs in this revision.
+A focused rerun caught all 12 selected changes to batch admission and inline status checks. Replay these mutation IDs at commit `32172b6a10613d170f6429db5e0ae25c3b167966`. Later edits changed the numbering.
 
 ```sh
 pnpm exec oracle-gaps --package . --source src/commands/fulfill-verdicts.ts,src/report.ts \
@@ -46,7 +48,7 @@ pnpm exec oracle-gaps --package . --source src/commands/fulfill-verdicts.ts,src/
   --seed 1212 --contexts 5 --no-store
 ```
 
-The SHA-256 of the reviewed source and tests is `b34352e35d2effb32e32e88a642b963b0404a72db3d7462d2067cefafa588bcc`. Reproduce it from the repository root.
+The SHA-256 of the reviewed source and tests is `602484de0efa1a9c67b71599754f3b3d6be189c44c1e014609b3195574b9ab55`. Reproduce it from the repository root.
 
 ```sh
 git ls-files src tests | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256

@@ -103,8 +103,10 @@ export function gateReport(report: string, matrix: Matrix): readonly GateViolati
     const label = status.toLowerCase();
     const inline =
       (claim.status === "skipped" || claim.status === "unreachable") &&
-      (label === `${claim.status} (source-not-checked)` ||
-        label === `${claim.status} source-not-checked`);
+      label.startsWith(claim.status) &&
+      /^(?:\s+\(source-not-checked\)|(?:\s+|\s*[;/]\s*)source-not-checked)$/.test(
+        label.slice(claim.status.length),
+      );
     if (label !== claim.status && !inline) {
       reject(
         `claim ${id}: evidence table status "${status}" does not match matrix status "${claim.status}"`,
