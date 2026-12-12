@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
-import { parseClaims } from "../claims.js";
+import { claimsHash, parseClaims } from "../claims.js";
 import { fail, type HandlerResult, ok } from "../envelope.js";
+import { completeLedger, readLedger } from "../fetch.js";
 import type { StepContext } from "../handlers.js";
 import { publishFiles } from "../publication.js";
+import { inspectEvidence } from "../reader-evidence.js";
 import { runLayout } from "../rundir.js";
 import { writeState } from "../state.js";
 import { countBy, errorMessage } from "../util.js";
@@ -23,8 +25,15 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
       ]);
     }
     const batches = state.verdictBatches ?? [];
+    if (state.acceptedClaimsHash && !batches.length) {
+      return fail(4, runDir, "verdicts", [
+        "E401: Restore verdict batch history in state/state.json before submitting verdicts.",
+      ]);
+    }
     const batch = batches.length + 1;
-    const validated = validateVerdicts(text, claims, runDir, batches);
+    const records = readLedger(runDir);
+    const ledger = new Map(records.map((row) => [row.normalized, row]));
+    const validated = validateVerdicts(text, claims, runDir, batches, ledger);
     if (validated.issues.length > 0) {
       return fail(
         2,
@@ -32,6 +41,27 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
         "verdicts",
         validated.issues.map((issue) => `E205: verdicts: ${issue.path}: ${issue.message}`),
       );
+    }
+    if (
+      !completeLedger(
+        records,
+        claims.flatMap((c) => c.citations.map((row) => row.url)),
+      )
+    ) {
+      return fail(4, runDir, "verdicts", [
+        "E401: Restore the complete state/fetch-ledger.json before submitting verdicts.",
+      ]);
+    }
+    const acceptedClaimsHash = claimsHash(claims);
+    if (state.acceptedClaimsHash && state.acceptedClaimsHash !== acceptedClaimsHash) {
+      return fail(4, runDir, "verdicts", [
+        "E401: Restore steps/claims.json from the accepted verdict batch.",
+      ]);
+    }
+    // Older incremental runs retain the accepted attribution only in the matrix.
+    if (batches.length && !state.acceptedClaimsHash) {
+      const prior = inspectEvidence(runDir, state);
+      if (prior.kind === "damaged") return fail(4, runDir, "verdicts", [prior.error]);
     }
     const verdictBatches = [...batches, validated.entries];
     const entries = verdictBatches.flat();
@@ -42,6 +72,7 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
       runDir,
       new Date().toISOString(),
       state.documentIdentity,
+      ledger,
     );
     const summary = [...countBy(matrix.claims, (claim) => claim.status)]
       .map(([status, n]) => `${status}: ${n}`)
@@ -57,6 +88,7 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
       () =>
         writeState(runDir, {
           ...state,
+          acceptedClaimsHash,
           completed: remaining === 0 ? [...state.completed, "verdicts"] : state.completed,
           step,
           verdictBatches,

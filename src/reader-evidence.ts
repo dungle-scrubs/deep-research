@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { pendingReview } from "./citations.js";
-import { type ClaimsFile, parseClaims } from "./claims.js";
-import { type LedgerEntry, readLedger } from "./fetch.js";
+import { type ClaimsFile, claimsHash, parseClaims } from "./claims.js";
+import { completeLedger, type LedgerEntry, readLedger } from "./fetch.js";
 import { runLayout } from "./rundir.js";
 import type { RunState } from "./state.js";
 import { normalizeUrl, urlHash } from "./url.js";
@@ -93,18 +93,11 @@ export function inspectEvidence(runDir: string, state: RunState): Inspection {
     }
     if (open) pending.push(...pendingReview(matrix, ledger, recovered));
     file = ledgerFile;
-    const expected = new Set(rows.map((row) => row.normalized));
     if (
       inconsistent ||
-      entries.length !== ledger.size ||
-      ledger.size !== expected.size ||
-      entries.some(
-        (e) =>
-          !expected.has(e.normalized) ||
-          e.hash !== urlHash(e.normalized) ||
-          normalizeUrl(e.url) !== e.normalized ||
-          !Number.isSafeInteger(e.attempts) ||
-          e.attempts < 1,
+      !completeLedger(
+        entries,
+        rows.map((row) => row.url),
       )
     )
       return damaged(
@@ -124,6 +117,8 @@ export function inspectEvidence(runDir: string, state: RunState): Inspection {
       );
     const byId = new Map(claims.map((claim) => [claim.id, claim]));
     const mismatch = `${claimsFile} / ${matrixFile}`;
+    if (state.acceptedClaimsHash && state.acceptedClaimsHash !== claimsHash(claims))
+      return damaged(mismatch, "claims differ from the accepted batch");
     if (byId.size !== claims.length || claims.length !== matrix.claims.length)
       return damaged(mismatch, "claim count differs");
     const ordered: ClaimsFile = [];
@@ -150,7 +145,10 @@ export function inspectEvidence(runDir: string, state: RunState): Inspection {
     );
     if (!parsed.success) return damaged(file, "invalid verdict records");
     const accepted = state.verdictBatches?.flat();
-    if ((open && !accepted) || (accepted && !isDeepStrictEqual(accepted, parsed.data)))
+    if (
+      ((open || state.documentIdentity) && !accepted) ||
+      (accepted && !isDeepStrictEqual(accepted, parsed.data))
+    )
       return damaged(`${stateFile} / ${verdictFile}`, "verdict history disagrees");
     const verdicts = accepted ?? parsed.data;
     if (!open && unresolvedPairs(claims, verdicts) > 0)
@@ -165,15 +163,16 @@ export function inspectEvidence(runDir: string, state: RunState): Inspection {
       acceptedLedger,
     );
     // Earlier matrices did not retain locator text.
-    const comparable = rows.every((row) => row.locator === undefined)
-      ? {
-          ...derived,
-          claims: derived.claims.map((claim) => ({
-            ...claim,
-            citations: claim.citations.map(({ locator: _, ...row }) => row),
-          })),
-        }
-      : derived;
+    const comparable =
+      !state.documentIdentity && rows.every((row) => row.locator === undefined)
+        ? {
+            ...derived,
+            claims: derived.claims.map((claim) => ({
+              ...claim,
+              citations: claim.citations.map(({ locator: _, ...row }) => row),
+            })),
+          }
+        : derived;
     if (!isDeepStrictEqual(matrix, comparable))
       return damaged(
         mismatch,

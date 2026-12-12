@@ -3,11 +3,10 @@ import { join } from "node:path";
 import { parseClaims } from "../claims.js";
 import { fail, type HandlerResult, ok } from "../envelope.js";
 import type { FetchTier, LedgerEntry } from "../fetch.js";
-import { fetchAll, readLedger, writeLedger } from "../fetch.js";
+import { completeLedger, fetchAll, readLedger, writeLedger } from "../fetch.js";
 import { type PublicationFile, publishFiles } from "../publication.js";
 import { runLayout } from "../rundir.js";
 import { STEPS } from "../steps.js";
-import { normalizeUrl, urlHash } from "../url.js";
 import { countBy, errorMessage } from "../util.js";
 import { advanceState, loadStateOrFail, notTakeable } from "./shared.js";
 
@@ -118,18 +117,7 @@ export async function cmdRetryFetch(
   const tier = onlyUntriedScraper ? "scraper" : fetchTier("scraper");
   if (tier === null) return invalidTier(runDir, state.step);
   const previous = readLedger(runDir);
-  const expected = new Set(urls.map(normalizeUrl));
-  if (
-    previous.length === 0 ||
-    previous.length !== expected.size ||
-    previous.some(
-      (entry) =>
-        !expected.delete(entry.normalized) ||
-        entry.hash !== urlHash(entry.normalized) ||
-        !Number.isSafeInteger(entry.attempts) ||
-        entry.attempts < 1,
-    )
-  ) {
+  if (!completeLedger(previous, urls)) {
     return fail(4, runDir, state.step, [
       "E401: fetch ledger is missing, damaged or inconsistent with claims. Restore the ledger before retrying.",
     ]);

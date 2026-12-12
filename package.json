@@ -32,7 +32,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check src tests scripts",
     "test": "vitest run",
-    "test:oracles": "oracle-gaps --package . --source src/citations.ts,src/commands/citations.ts,src/commands/fetch.ts,src/commands/finalize.ts,src/commands/fulfill-verdicts.ts,src/commands/fulfill.ts,src/commands/next.ts,src/commands/shared.ts,src/commands/status.ts,src/documents.ts,src/hcn.ts,src/prompts.ts,src/publication.ts,src/reader-evidence.ts,src/report.ts,src/run.ts,src/state.ts,src/verdicts.ts --seed 1212",
+    "test:oracles": "oracle-gaps --package . --source src/citations.ts,src/commands/citations.ts,src/commands/fetch.ts,src/commands/finalize.ts,src/commands/fulfill-verdicts.ts,src/commands/fulfill.ts,src/commands/next.ts,src/commands/shared.ts,src/commands/status.ts,src/documents.ts,src/fetch.ts,src/hcn.ts,src/prompts.ts,src/publication.ts,src/reader-evidence.ts,src/report.ts,src/run.ts,src/state.ts,src/verdicts.ts --seed 1212",
     "pretest": "pnpm build",
     "smoke": "pnpm build && node scripts/smoke.mjs"
   },

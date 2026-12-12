@@ -14,6 +14,14 @@
  *
  * templates/brief.md:1, templates/followup.md:1-9, tests/cli.test.ts:65-84
  * and the 2026-12-12 standing audit grant for exact recovery hints.
+ *
+ * Models (ORC-002, ORC-003): every plan states input facts only - the
+ * command, the request's invalidity, the fault phase, the step - never an
+ * expected answer. run-lifecycle and fulfillment-result derive their
+ * expected diagnostics from those facts through independent rule tables
+ * in the order the contract owes an answer; they never read what the
+ * driver observed. The drivers run the real commands and record the
+ * public responses at the result and submission checkpoints.
  */
 import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -327,22 +335,49 @@ oracleProperty({
   ],
 });
 
-const storage = [
-  ["empty topic", "E101"],
-  ["bad policy", "E106"],
-  ["unusable root", "E101"],
-  ["interrupted creation", "E401"],
-  ["bad state", "E401"],
-  ["missing prompt", "E401"],
-  ["closed", "E301"],
-  ["wrong step", "E202"],
-  ["storage error", "rejected"],
-  ["date", "created"],
-  ["fallback name", "created"],
-  ["policy", "created"],
-  ["generic name", "created"],
-  ["automatic", "no prompt"],
-] as const;
+interface LifecycleCase {
+  readonly name: string;
+  readonly command: "create" | "new" | "next" | "fulfill" | "prompt";
+  readonly invalid?: "blank topic" | "policy floor" | "occupied root";
+  readonly fault?: "storage device" | "creation callback" | "prompt copy";
+  /** The state file's shape before the command runs. */
+  readonly state?: "broken";
+  /** The step recorded in state before the command runs. */
+  readonly step?: "brief" | "done";
+  /** The step the caller asks fulfill to run. */
+  readonly requested?: "brief" | "foundation";
+  readonly naming?: "topic slug" | "unsluggable topic" | "content free";
+}
+const storage: readonly LifecycleCase[] = [
+  { name: "empty topic", command: "new", invalid: "blank topic" },
+  { name: "bad policy", command: "new", invalid: "policy floor" },
+  { name: "unusable root", command: "new", invalid: "occupied root" },
+  { name: "interrupted creation", command: "new", fault: "creation callback" },
+  { name: "bad state", command: "next", state: "broken" },
+  { name: "missing prompt", command: "next", fault: "prompt copy" },
+  { name: "closed", command: "next", step: "done" },
+  { name: "wrong step", command: "fulfill", step: "brief", requested: "foundation" },
+  { name: "storage error", command: "create", fault: "storage device" },
+  { name: "date", command: "create", naming: "topic slug" },
+  { name: "fallback name", command: "create", naming: "unsluggable topic" },
+  { name: "policy", command: "new" },
+  { name: "generic name", command: "new", naming: "content free" },
+  { name: "automatic", command: "prompt" },
+];
+
+/** Command and fault phase determine which refusal the caller sees. */
+function lifecycleExpected(t: LifecycleCase): string {
+  if (t.invalid === "policy floor") return "E106";
+  if (t.invalid === "blank topic" || t.invalid === "occupied root") return "E101";
+  if (t.fault === "storage device") return "rejected";
+  if (t.fault === "creation callback") return "E401";
+  if (t.state === "broken") return "E401";
+  if (t.step === "done") return "E301";
+  if (t.fault === "prompt copy") return "E401";
+  if (t.requested !== undefined && t.requested !== t.step) return "E202";
+  return t.command === "prompt" ? "no prompt" : "created";
+}
+
 oracleProperty({
   id: "run-lifecycle",
   owns: [
@@ -357,41 +392,41 @@ oracleProperty({
       "README.md:51-63, tests/cli.test.ts:65-112, docs/drive.md:48-58 and the standing audit grant.",
     limits: "Local synthetic inputs. One direct failure at creation or command admission.",
   },
-  histories: { enumerated: [...storage], states: ["success", "refusal"] },
-  label: (t) => t[0],
-  model: (t) => t[1],
-  reached: (t) => [t[1].startsWith("E") ? "refusal" : "success"],
-  driver([name], observe) {
+  histories: { enumerated: storage, states: ["success", "refusal"] },
+  label: (t) => t.name,
+  model: lifecycleExpected,
+  reached: (_t, _trace, expected) => [expected.startsWith("E") ? "refusal" : "success"],
+  driver(t, observe) {
     const dir = mkdtempSync(join(tmpdir(), "dr-new-"));
     const root = join(dir, "runs");
     try {
       isolateRoots(dir);
-      if (name === "storage error") {
-        const fault = Object.assign(new Error("synthetic storage failure"), { code: "EIO" });
-        const put = vi.spyOn(fs, "mkdirSync").mockImplementationOnce(() => {
-          throw fault;
-        });
-        syncBuiltinESMExports();
-        try {
-          createRunDir(dir, "Study");
-          observe("result", "retried");
-        } catch (cause) {
-          observe(
-            "result",
-            cause === fault && put.mock.calls.length === 1 ? "rejected" : "wrong error",
-          );
-        } finally {
-          put.mockRestore();
+      if (t.command === "create") {
+        if (t.fault === "storage device") {
+          const fault = Object.assign(new Error("synthetic storage failure"), { code: "EIO" });
+          const put = vi.spyOn(fs, "mkdirSync").mockImplementationOnce(() => {
+            throw fault;
+          });
           syncBuiltinESMExports();
+          try {
+            createRunDir(dir, "Study");
+            observe("result", "retried");
+          } catch (cause) {
+            observe(
+              "result",
+              cause === fault && put.mock.calls.length === 1 ? "rejected" : "wrong error",
+            );
+          } finally {
+            put.mockRestore();
+            syncBuiltinESMExports();
+          }
+          return;
         }
-        return;
-      }
-      if (name === "date" || name === "fallback name") {
-        const topic = name === "date" ? "Lake and ice" : "!!!";
+        const topic = t.naming === "topic slug" ? "Lake and ice" : "!!!";
         const date = new Date(2024, 1, 9, 12);
         const first = createRunDir(dir, topic, date),
           second = createRunDir(dir, topic, date);
-        const base = name === "date" ? "2024-02-09-lake-and-ice" : "2024-02-09-run";
+        const base = t.naming === "topic slug" ? "2024-02-09-lake-and-ice" : "2024-02-09-run";
         observe(
           "result",
           basename(first) === base &&
@@ -406,18 +441,20 @@ oracleProperty({
         );
         return;
       }
-      if (name === "unusable root") writeFileSync(root, "occupied");
+      if (t.invalid === "occupied root") writeFileSync(root, "occupied");
       let notified: string | undefined;
       const result = cmdNew(
         {
           rootFlag: root,
-          topic: name === "empty topic" ? "  " : "Lake",
-          policy: { minDistinctCitations: name === "bad policy" ? 0 : 2 },
-          nameTopic: name !== "generic name",
+          topic: t.invalid === "blank topic" ? "  " : "Lake",
+          policy: {
+            minDistinctCitations: t.invalid === "policy floor" ? 0 : 2,
+          },
+          nameTopic: t.naming !== "content free",
         },
         (run) => {
           notified = run;
-          if (name === "interrupted creation") throw new Error("stop at creation");
+          if (t.fault === "creation callback") throw new Error("stop at creation");
         },
       );
       const diagnostic = (r: typeof result): string => {
@@ -438,18 +475,21 @@ oracleProperty({
       if (
         state.policy?.minDistinctCitations !== 2 ||
         state.topic !== "Lake" ||
-        !basename(run).endsWith(name === "generic name" ? "-run" : "-lake")
+        !basename(run).endsWith(t.naming === "content free" ? "-run" : "-lake")
       )
         throw new Error("wrong metadata");
-      if (name === "policy" || name === "generic name") observe("result", "created");
-      else if (name === "automatic")
+      if (t.command === "new") observe("result", "created");
+      else if (t.command === "prompt")
         observe("result", promptForStep(run, "fetch") === "" ? "no prompt" : "unexpected prompt");
-      else if (name === "wrong step")
-        observe("result", diagnostic(cmdFulfill({ runDir: run, step: "foundation", file })));
+      else if (t.command === "fulfill")
+        observe(
+          "result",
+          diagnostic(cmdFulfill({ runDir: run, step: t.requested ?? "brief", file })),
+        );
       else {
-        if (name === "closed") writeFileSync(file, JSON.stringify({ ...state, step: "done" }));
-        if (name === "bad state") writeFileSync(file, "{");
-        if (name === "missing prompt")
+        if (t.step === "done") writeFileSync(file, JSON.stringify({ ...state, step: "done" }));
+        if (t.state === "broken") writeFileSync(file, "{");
+        if (t.fault === "prompt copy")
           fs.renameSync(join(run, "prompts/brief.md"), join(dir, "saved"));
         observe("result", diagnostic(cmdNext(run)));
       }
@@ -545,19 +585,69 @@ oracleProperty({
   ],
 });
 
-const submissions = [
-  ["broken state", "E401"],
-  ["closed", "E201"],
-  ["automatic", "E203"],
-  ["missing input", "E204"],
-  ["invalid input", "E205"],
-  ["citation minimum", "E205"],
-  ["invalid verdicts", "E205"],
-  ["write failure", "E401"],
-  ["state failure", "E402"],
-  ["recreate steps", "accepted"],
-  ["cleanup failure", "committed"],
-] as const;
+interface SubmissionCase {
+  readonly name: string;
+  readonly step: "brief" | "gaps" | "claims" | "verdicts" | "fetch";
+  /** The run's recorded step, when it is not the submitted one. */
+  readonly runStep?: "done";
+  readonly state?: "broken";
+  readonly input: "plain" | "blank" | "under-cited claims" | "gaps list" | "missing";
+  /** The accepted claims file's shape for verdict submissions. */
+  readonly claimsFile?: "broken";
+  readonly steps?: "absent";
+  readonly fault?: "output write" | "state commit" | "staging cleanup";
+}
+const submissions: readonly SubmissionCase[] = [
+  { name: "broken state", step: "brief", state: "broken", input: "plain" },
+  { name: "closed", step: "brief", runStep: "done", input: "plain" },
+  { name: "automatic", step: "fetch", input: "plain" },
+  { name: "missing input", step: "brief", input: "missing" },
+  { name: "invalid input", step: "brief", input: "blank" },
+  { name: "citation minimum", step: "claims", input: "under-cited claims" },
+  { name: "invalid verdicts", step: "verdicts", claimsFile: "broken", input: "plain" },
+  { name: "write failure", step: "brief", input: "plain", fault: "output write" },
+  { name: "state failure", step: "brief", input: "plain", fault: "state commit" },
+  { name: "recreate steps", step: "brief", input: "plain", steps: "absent" },
+  { name: "cleanup failure", step: "gaps", input: "gaps list", fault: "staging cleanup" },
+];
+
+/** The submitted file's content for each input kind; missing has none. */
+function inputText(input: SubmissionCase["input"]): string | undefined {
+  switch (input) {
+    case "plain":
+      return "A test question?";
+    case "blank":
+      return " ";
+    case "gaps list":
+      return ["```json", '["Which year?"]', "```"].join("\n");
+    case "under-cited claims":
+      return JSON.stringify([
+        {
+          id: "c001",
+          statement: "Test fact",
+          tier: 3,
+          citations: [{ url: "https://example.org/paper", title: "Study", locator: "p1" }],
+        },
+      ]);
+    case "missing":
+      return undefined;
+  }
+}
+
+/** A failed commit leaves saved input. Cleanup can fail after the step advances. */
+function submissionExpected(t: SubmissionCase): string {
+  if (t.state === "broken") return "E401";
+  if (t.runStep === "done") return "E201";
+  if (t.step === "fetch") return "E203";
+  if (t.input === "missing") return "E204";
+  if (t.input === "blank" || t.input === "under-cited claims" || t.claimsFile === "broken")
+    return "E205";
+  if (t.fault === "output write") return "E401";
+  if (t.fault === "staging cleanup") return "committed";
+  if (t.fault === "state commit") return "E402";
+  return "accepted";
+}
+
 oracleProperty({
   id: "fulfillment-result",
   owns: ["src/commands/fulfill.ts#cmdFulfill"],
@@ -568,11 +658,11 @@ oracleProperty({
       "src/commands/fulfill.ts:18-20, docs/drive.md:87-92,137 and the standing audit grant.",
     limits: "Single synthetic failure in the local handler. No crash or concurrent writer.",
   },
-  histories: { enumerated: [...submissions], states: ["success", "failure"] },
-  label: (t) => t[0],
-  model: (t) => t[1],
-  reached: (t) => [t[1] === "accepted" ? "success" : "failure"],
-  driver([name], observe) {
+  histories: { enumerated: submissions, states: ["success", "failure"] },
+  label: (t) => t.name,
+  model: submissionExpected,
+  reached: (_t, _trace, expected) => [expected === "accepted" ? "success" : "failure"],
+  driver(t, observe) {
     const root = mkdtempSync(join(tmpdir(), "dr-submit-"));
     try {
       isolateRoots(root);
@@ -581,45 +671,29 @@ oracleProperty({
       if (!run) throw new Error("new failed");
       const state = join(run, "state/state.json"),
         input = join(root, "candidate");
-      const steps: Readonly<Record<string, "fetch" | "verdicts" | "gaps" | "claims" | undefined>> =
-        {
-          automatic: "fetch",
-          "invalid verdicts": "verdicts",
-          "cleanup failure": "gaps",
-          "citation minimum": "claims",
-        };
-      const step = steps[name] ?? "brief";
-      const saved = join(run, "steps", step === "claims" ? "claims.json" : `${step}.md`);
+      const saved = join(run, "steps", t.step === "claims" ? "claims.json" : `${t.step}.md`);
       const prior = {
         ...JSON.parse(readFileSync(state, "utf8")),
-        step: name === "closed" ? "done" : step,
+        step: t.runStep === "done" ? "done" : t.step,
       };
-      const raw = name === "broken state" ? "{" : JSON.stringify(prior);
+      const raw = t.state === "broken" ? "{" : JSON.stringify(prior);
       writeFileSync(state, raw);
-      const text =
-        name === "invalid input"
-          ? " "
-          : step === "gaps"
-            ? ["```json", '["Which year?"]', "```"].join("\n")
-            : "A test question?";
-      if (name === "citation minimum")
-        writeFileSync(
-          input,
-          JSON.stringify([
-            {
-              id: "c001",
-              statement: "Test fact",
-              tier: 3,
-              citations: [{ url: "https://example.org/paper", title: "Study", locator: "p1" }],
-            },
-          ]),
-        );
-      else if (name !== "missing input") writeFileSync(input, text);
-      if (name === "invalid verdicts") writeFileSync(join(run, "steps/claims.json"), "{");
-      if (name === "write failure") fs.mkdirSync(saved);
-      if (name === "recreate steps") fs.renameSync(join(run, "steps"), join(root, "prior"));
-      if (name === "state failure") fs.mkdirSync(`${state}.tmp.${process.pid}`);
-      if (name === "cleanup failure") {
+      const text = inputText(t.input);
+      if (text !== undefined) writeFileSync(input, text);
+      if (t.claimsFile === "broken") writeFileSync(join(run, "steps/claims.json"), "{");
+      if (t.fault === "output write") fs.mkdirSync(saved);
+      if (t.steps === "absent") fs.renameSync(join(run, "steps"), join(root, "prior"));
+      // The state commit fails at its destination rename, not at any
+      // private temporary name: the state file must stay untouched.
+      if (t.fault === "state commit") {
+        const move = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((src, dest) => {
+          if (dest === state) throw new Error("synthetic state rename failure");
+          move(src, dest);
+        });
+        syncBuiltinESMExports();
+      }
+      if (t.fault === "staging cleanup") {
         const remove = fs.rmSync;
         vi.spyOn(fs, "rmSync").mockImplementation((file, opts) => {
           if (String(file).startsWith(join(run, ".gaps-")))
@@ -628,7 +702,7 @@ oracleProperty({
         });
         syncBuiltinESMExports();
       }
-      const { code, envelope, human } = cmdFulfill({ runDir: run, step, file: input });
+      const { code, envelope, human } = cmdFulfill({ runDir: run, step: t.step, file: input });
       const now = readFileSync(state, "utf8");
       const stored =
         existsSync(saved) && fs.statSync(saved).isFile() ? readFileSync(saved, "utf8") : null;
@@ -644,7 +718,7 @@ oracleProperty({
           human.includes("next takeable step: foundation") &&
           human.includes("steps/foundation.md");
         observe("submission", correct ? "accepted" : "inconsistent success");
-      } else if (name === "cleanup failure") {
+      } else if (t.fault === "staging cleanup") {
         const valid =
           code === 4 &&
           envelope.step === "followup" &&
@@ -659,7 +733,7 @@ oracleProperty({
         const consistent =
           !envelope.ok &&
           now === raw &&
-          (name !== "citation minimum" ||
+          (t.input !== "under-cited claims" ||
             human.includes("distinct-citation-count 1 < required 2")) &&
           code === (reason?.startsWith("E4") ? 4 : 2) &&
           stored === (reason === "E402" ? text : null) &&

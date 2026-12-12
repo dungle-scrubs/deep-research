@@ -99,10 +99,13 @@ export function gateReport(report: string, matrix: Matrix): readonly GateViolati
       continue;
     }
     seen.add(id);
-    if (
-      ["verified", "single-source", "conflict"].includes(claim.status) &&
-      status.toLowerCase() !== claim.status
-    ) {
+    // Retain inline caveats emitted by older workers.
+    const label = status.toLowerCase();
+    const inline =
+      (claim.status === "skipped" || claim.status === "unreachable") &&
+      (label === `${claim.status} (source-not-checked)` ||
+        label === `${claim.status} source-not-checked`);
+    if (label !== claim.status && !inline) {
       reject(
         `claim ${id}: evidence table status "${status}" does not match matrix status "${claim.status}"`,
       );
@@ -115,10 +118,11 @@ export function gateReport(report: string, matrix: Matrix): readonly GateViolati
     ) {
       reject(`claim ${id}: skipped citation used without the skipped/source-not-checked caveat`);
     }
-    if (claim.status === "unreachable" && !unchecked) {
+    const cited = claim.citations.find((c) => c.url === citation);
+    if ((claim.status === "unreachable" || cited?.reachable === false) && !unchecked) {
       reject(`claim ${id}: unreachable claim used without the source-not-checked caveat`);
     }
-    if (!claim.citations.some((c) => c.url === citation)) {
+    if (!cited) {
       reject(`claim ${id}: evidence table citation "${citation}" does not belong to this claim`);
     }
   }

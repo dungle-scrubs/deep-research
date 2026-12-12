@@ -541,6 +541,8 @@ for (const name of ["missing", "truncated", "dropped row", "previous ledger", "d
   histories.push({ phase: "recovered", name, file: ledgerPath, valid: false });
 
 histories.push(
+  { file: matrixPath, name: "modern missing locators", phase: "complete", valid: false },
+  { file: statePath, name: "modern missing history", phase: "complete", valid: false },
   { file: matrixPath, name: "legacy locators", phase: "complete", valid: true },
   { file: statePath, name: "legacy state", phase: "complete", valid: true },
   { file: statePath, name: "premature completion", phase: "open", valid: false },
@@ -575,6 +577,7 @@ function changedBytes({ name, file }: Variation, prior: string): string | null {
       case "empty":
         data.claims = [];
         break;
+      case "modern missing locators":
       case "legacy locators":
         for (const item of data.claims) for (const source of item.citations) delete source.locator;
         break;
@@ -675,7 +678,12 @@ function changedBytes({ name, file }: Variation, prior: string): string | null {
         break;
     }
   } else if (file === statePath) {
-    if (name === "legacy state" || name === "missing partial history") delete data.verdictBatches;
+    if (
+      name === "modern missing history" ||
+      name === "legacy state" ||
+      name === "missing partial history"
+    )
+      delete data.verdictBatches;
     else if (name === "premature completion") {
       data.step = "briefing";
       data.completed.push("verdicts");
@@ -810,6 +818,16 @@ oracleProperty({
   async driver(v, observe) {
     const run = seedIntegrity(v.phase);
     try {
+      if (v.name.startsWith("modern ")) {
+        const state = join(run, statePath);
+        writeFileSync(
+          state,
+          JSON.stringify({
+            ...JSON.parse(readFileSync(state, "utf8")),
+            documentIdentity: "final-url-v1",
+          }),
+        );
+      }
       const path = join(run, v.file);
       const prior = readFileSync(path, "utf8");
       const replacement = changedBytes(v, prior);

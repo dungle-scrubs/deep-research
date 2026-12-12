@@ -115,6 +115,12 @@ dr retry-fetch
 The selection lasts for that invocation; there is no config file.
 `DR_FETCH_TIER=plain` selects plain first, including on `retry-fetch`.
 Retry while verdicts are open. Review recovered sources before the last batch.
+A batch needs a complete fetch ledger, even if every verdict is skipped.
+After the first batch, restore edited claims from the same run before
+submitting more verdicts. In the evidence table, match every displayed
+status to the matrix. Mark an unreachable citation `source-not-checked`
+even if another source supports the claim.
+
 Retries keep `ok` entries unchanged and attempt each non-ok URL through
 scraper by default. SSRF checks, robots rules, per-origin document pacing,
 the 15-second attempt deadline, and the 5 MiB stored-document cap apply to

@@ -28,37 +28,6 @@
  * It knows the source independently of the CLI's text normalization and
  * observes the command and durable files. It cannot judge entailment.
  */
-
-/**
- * dr fulfill verdicts batch.json
- *   grounded quote -> briefing if all pairs resolved
- *   changed number or omitted negation -> E205, unchanged, retry with original
- *
- * For every checkable supported entry require at least 16 normalized code
- * points and either a continuous span or ordered tokens within 3x their count.
- * Preserve numeric punctuation. Never bridge no, not or never in a gap.
- * For every rejection preserve accepted state and allow a correct retry.
- * Valid submissions return normally. See templates/verdict.md:30-53 and
- * Kevin Frilot (dungle-scrubs), 2026-12-12, decision on numbers and negation.
- *
- * dr retry-fetch -> retry unresolved fetches while verdicts are open
- * dr fulfill verdicts -> reject duplicate pairs and stale support with E205
- * dr retry-fetch after completion -> unchanged run and ledger, exit 2
- *
- * For every batch keep verdicts open until all pairs resolve, including
- * explicit skips. Recheck support after recovery and allow stale repairs.
- * For every late retry leave all records and fetched text alone. The model
- * tracks a recovered document and two pairs across retry and submit calls.
- * Rejections include invalid batches and missing evidence. For a completed
- * two-pair run, the accepted choices predict both rows and their caveats.
- * It counts unfilled pairs separately from conflict markers. A URL alias
- * means the same pair. Unknown pairs and duplicates leave the batch intact.
- * See templates/verdict.md:3-7,57-66 and the same owner's retry decision.
- *
- * The model starts with known words, changes one span and counts the gap.
- * It knows the source independently of the CLI's text normalization and
- * observes the command and durable files. It cannot judge entailment.
- */
 import fs, {
   existsSync,
   mkdirSync,
@@ -946,12 +915,19 @@ oracleProperty({
             ? "state/matrix.json"
             : at === "verdicts"
               ? "steps/verdicts.json"
-              : `state/state.json.tmp.${process.pid}`,
+              : "state/state.json",
       );
       const saved = join(run, "previous");
-      if (existsSync(file)) renameSync(file, saved);
+      if (at === "commit") {
+        const move = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (to === file) throw new Error("simulated failed state commit");
+          move(from, to);
+        });
+        syncBuiltinESMExports();
+      } else if (existsSync(file)) renameSync(file, saved);
       if (bad) writeFileSync(file, "[]");
-      else if (at !== "missing claims") mkdirSync(file);
+      else if (at !== "missing claims" && at !== "commit") mkdirSync(file);
       const before = await visible(run);
       const failed = submit(run, candidate);
       const message = failed.envelope.errors[0] ?? "";
@@ -961,7 +937,10 @@ oracleProperty({
         !message.includes("undefined") &&
         before === (await visible(run));
       observe("batch", ok ? "unchanged" : "failure exposed changes");
-      if (!bad && at !== "missing claims") renameSync(file, join(run, "blocker"));
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      if (!bad && at !== "missing claims" && at !== "commit")
+        renameSync(file, join(run, "blocker"));
       if (existsSync(saved)) renameSync(saved, file);
       const retry = submit(run, candidate);
       const state = JSON.parse(snapshot(run)[0] ?? "{}");
@@ -977,6 +956,8 @@ oracleProperty({
     } catch {
       observe("batch", "command threw or returned unreadable output");
     } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
       rmSync(run, { recursive: true, force: true });
     }
   },
@@ -997,6 +978,126 @@ oracleProperty({
   ],
 });
 
+// Once a verdict binds a quote to a statement, another batch cannot move
+// that support. Restoring the original input must permit the same submission.
+const changes = [
+  "missing history",
+  "legacy statement",
+  "lost projection",
+  "statement",
+  "locator",
+  "missing ledger",
+  "duplicate ledger",
+  "wrong URL",
+] as const;
+function isLater(t: (typeof changes)[number]): boolean {
+  return [
+    "statement",
+    "locator",
+    "missing history",
+    "legacy statement",
+    "lost projection",
+  ].includes(t);
+}
+oracleProperty({
+  id: "batch-attribution",
+  owns: ["src/commands/fulfill-verdicts.ts#fulfillVerdicts"],
+  law: {
+    statement:
+      "For every batch, including skips, require the complete fetch record and the original attribution of accepted support. Reject changes without overwriting the last batch.",
+    authority: storageAuthority,
+    limits: storageLimits,
+  },
+  histories: { enumerated: [...changes], states: ["first", "later"] },
+  label: (t) => t,
+  model: (t) => (t === "lost projection" ? ["accepted"] : ["retained", "accepted"]),
+  reached: (t) => [isLater(t) ? "later" : "first"],
+  driver(t, observe) {
+    const run = setup(original, true);
+    const later = isLater(t);
+    const skip = { claimId: "c001", url: a, verdict: "skipped" };
+    const batch = later ? [skip] : [skip, { claimId: "c002", url: b, verdict: "skipped" }];
+    try {
+      if (
+        later &&
+        submit(run, [{ claimId: "c002", url: b, verdict: "supported", quote: original }]).code !== 0
+      ) {
+        observe("batch", "setup failed");
+        return;
+      }
+      if (t === "lost projection") {
+        renameSync(join(run, "state/matrix.json"), join(run, "saved"));
+        const result = submit(run, batch);
+        observe(
+          "batch",
+          result?.code === 0 &&
+            result.envelope.step === "briefing" &&
+            JSON.parse(snapshot(run)[2] ?? "{}").claims?.[1]?.status === "single-source"
+            ? "accepted"
+            : "blocked",
+        );
+        return;
+      }
+      if (t === "legacy statement") {
+        const state = JSON.parse(snapshot(run)[0] ?? "{}");
+        delete state.acceptedClaimsHash;
+        writeFileSync(join(run, "state/state.json"), JSON.stringify(state));
+      }
+      const path = join(
+        run,
+        t === "missing history"
+          ? "state/state.json"
+          : later
+            ? "steps/claims.json"
+            : "state/fetch-ledger.json",
+      );
+      const prior = readFileSync(path, "utf8");
+      const rows = JSON.parse(prior);
+      if (t === "missing history") delete rows.verdictBatches;
+      if (t === "locator") rows[1].citations[0].locator = "p9";
+      if (t === "statement" || t === "legacy statement")
+        rows[1].statement = "The lake level fell by five meters.";
+      if (t === "duplicate ledger") rows.push(rows[1]);
+      if (t === "wrong URL") rows[0].url = b;
+      if (t === "missing ledger") renameSync(path, join(run, "saved"));
+      else writeFileSync(path, JSON.stringify(rows));
+      const before = snapshot(run);
+      const result = submit(run, batch);
+      observe(
+        "batch",
+        result?.code === 4 &&
+          result.envelope.errors[0]?.startsWith("E401:") &&
+          isDeepStrictEqual(before, snapshot(run))
+          ? "retained"
+          : "accepted damage",
+      );
+      writeFileSync(path, prior);
+      const repaired = submit(run, batch);
+      observe(
+        "batch",
+        repaired.code === 0 && repaired.envelope.step === "briefing" ? "accepted" : "blocked",
+      );
+    } finally {
+      rmSync(run, { recursive: true, force: true });
+    }
+  },
+  check: (_t, trace, m) =>
+    differs(
+      "batch",
+      "batch-attribution",
+      trace.map((x) => x.value),
+      m,
+    ) ?? pass,
+  calibrations: [
+    {
+      name: "reassign an accepted quote",
+      history: { enumerated: 0 },
+      law: "batch-attribution",
+      corrupt: (trace) => [{ checkpoint: "batch", value: "accepted damage" }, ...trace.slice(1)],
+    },
+  ],
+});
+
 const retryModes = [
   "early",
   "invalid tier",
@@ -1008,6 +1109,12 @@ const retryModes = [
   "duplicate",
   "duplicate replaces missing",
   "wrong hash",
+  "wrong URL",
+  "malformed URL",
+  "staged read",
+  "staged text",
+  "staged raw",
+  "scraper text",
   "zero attempts",
   "fractional attempts",
   "missing ledger",
@@ -1038,7 +1145,12 @@ function outcome(mode: Mode): string {
 }
 oracleProperty({
   id: "retry-storage",
-  owns: ["src/publication.ts#publishFiles", "src/commands/fetch.ts#cmdRetryFetch"],
+  owns: [
+    "src/publication.ts#publishFiles",
+    "src/commands/fetch.ts#cmdRetryFetch",
+    "src/fetch.ts#fetchAll",
+    "src/fetch.ts#completeLedger",
+  ],
   law: {
     statement:
       "For every retry keep OK pages, validate the ledger before work, respect tier selection and publish page text with the ledger or neither.",
@@ -1068,6 +1180,12 @@ oracleProperty({
         String(target).endsWith("fetch-ledger.json")
       )
         throw new Error("simulated staging failure");
+      if (
+        String(target).includes("/.retry-") &&
+        (((mode === "staged text" || mode === "scraper text") && String(target).endsWith(".txt")) ||
+          (mode === "staged raw" && String(target).endsWith(".raw")))
+      )
+        throw new Error("simulated document write failure");
       if (mode === "text failure" && target === txt) throw new Error("simulated text failure");
       if (mode === "write failure" && target === ledger)
         throw new Error("simulated ledger failure");
@@ -1082,7 +1200,11 @@ oracleProperty({
       else
         vi.stubEnv(
           "DR_FETCH_TIER",
-          mode === "default" ? undefined : mode === "scraper" ? "scraper" : "plain",
+          mode === "default"
+            ? undefined
+            : mode === "scraper" || mode === "scraper text"
+              ? "scraper"
+              : "plain",
         );
       if (mode === "invalid claims") writeFileSync(join(run, "steps/claims.json"), "[]");
       if (mode === "invalid state") writeFileSync(state, "{");
@@ -1091,6 +1213,11 @@ oracleProperty({
       if (mode === "incomplete") writeFileSync(ledger, JSON.stringify(recorded.slice(0, 1)));
       if (mode === "missing ledger") renameSync(ledger, join(run, "saved-ledger"));
       if (mode === "duplicate replaces missing") writeLedger(run, [recorded[0], recorded[0]]);
+      if (mode === "wrong URL" || mode === "malformed URL")
+        writeLedger(run, [
+          { ...recorded[0], url: mode === "wrong URL" ? recorded[1].url : "not a URL" },
+          recorded[1],
+        ]);
       if (mode === "wrong hash")
         writeLedger(run, [{ ...recorded[0], hash: recorded[1].hash }, recorded[1]]);
       if (mode === "zero attempts" || mode === "fractional attempts")
@@ -1125,7 +1252,22 @@ oracleProperty({
         { mode: 0o700 },
       );
       vi.stubEnv("PATH", run);
-      const failed = mode === "write failure" || mode === "text failure";
+      if (mode === "staged read") {
+        const read = fs.readFileSync;
+        vi.spyOn(fs, "readFileSync").mockImplementation((path, opts) => {
+          if (String(path).includes("/.retry-") && String(path).endsWith("fetch-ledger.json"))
+            throw new Error("simulated read failure");
+          return read(path, opts);
+        });
+        syncBuiltinESMExports();
+      }
+      const failed = [
+        "write failure",
+        "text failure",
+        "staged text",
+        "staged raw",
+        "scraper text",
+      ].includes(mode);
       if (failed || mode === "staging failure") {
         vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
           interrupt(to);
@@ -1143,7 +1285,11 @@ oracleProperty({
         const safe =
           before === snap() &&
           !fs.readdirSync(run).some((name) => name.startsWith(".retry-")) &&
-          (failed ? attempts.includes(a) : attempts.length === 0) &&
+          (failed
+            ? mode === "scraper text"
+              ? attempts.some((x) => x.endsWith("robots.txt"))
+              : attempts.includes(a)
+            : attempts.length === 0) &&
           (mode !== "early" || error.includes("fetch has not run")) &&
           (mode !== "invalid claims" || error.includes("claims.json")) &&
           !error.includes("undefined") &&

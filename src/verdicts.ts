@@ -218,6 +218,9 @@ export function validateVerdicts(
   claims: ClaimsFile,
   runDir: string,
   batches: readonly (readonly VerdictEntry[])[] = [],
+  ledger: ReadonlyMap<string, LedgerEntry> = new Map(
+    readLedger(runDir).map((row) => [row.normalized, row]),
+  ),
 ): { entries: VerdictEntry[]; issues: VerdictIssue[] } {
   const { parsed, error } = parseJsonText(raw);
   if (error !== null) {
@@ -264,7 +267,7 @@ export function validateVerdicts(
   });
   const stalePairs = new Set<string>();
   for (const [key, entry] of latestAccepted) {
-    if (quoteIssues([entry], runDir, null).length > 0) stalePairs.add(key);
+    if (quoteIssues([entry], runDir, null, ledger).length > 0) stalePairs.add(key);
   }
   entries.forEach((entry, index) => {
     const knownCitations = citationsByClaim.get(entry.claimId);
@@ -309,7 +312,7 @@ export function validateVerdicts(
   // exempt must not count once its document is checkable. Historical
   // violations carry their batch index so the caller knows which pair to fix.
   if (issues.length === 0) {
-    issues.push(...quoteIssues(entries, runDir, null).map((issue) => issue.issue));
+    issues.push(...quoteIssues(entries, runDir, null, ledger).map((issue) => issue.issue));
     // Pairs resubmitted in this batch carry their own fix; history blocks
     // only the stale pairs the batch leaves unaddressed.
     const resubmitted = new Set<string>();
@@ -317,7 +320,7 @@ export function validateVerdicts(
       if (!("conflict" in entry)) resubmitted.add(pairKey(entry.claimId, entry.url));
     }
     batches.forEach((prior, batch) => {
-      for (const stale of quoteIssues(prior, runDir, batch + 1)) {
+      for (const stale of quoteIssues(prior, runDir, batch + 1, ledger)) {
         if (
           !("conflict" in stale.entry) &&
           (resubmitted.has(pairKey(stale.entry.claimId, stale.entry.url)) ||

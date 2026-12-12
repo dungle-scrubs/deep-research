@@ -191,6 +191,25 @@ function render(r: Report): string {
       .join("\n\n")
   );
 }
+// The second citation is unavailable even though the first supports the claim.
+const mixed = source("c700", "single-source", true);
+const tableClaims = [
+  ...claims,
+  {
+    ...mixed,
+    citations: mixed.citations.map((c, i) =>
+      i === 0
+        ? c
+        : {
+            ...c,
+            reachable: false,
+            ledgerStatus: "unreachable" as const,
+            verdict: "not-found" as const,
+          },
+    ),
+  },
+];
+const tableMatrix = { ...matrix, claims: tableClaims };
 // The reference relation is a set of claim/URL pairs, independent of row order.
 const rules = {
   citation: (r: Report): boolean =>
@@ -200,16 +219,21 @@ const rules = {
   status: (r: Report): boolean =>
     claims
       .filter((c) => used.some((s) => s === c.status))
-      .every(
-        (c) =>
-          r.rows.some(([id]) => id === c.id) &&
-          r.rows.every(([id, , status]) => id !== c.id || status === c.status),
-      ),
-  caveat: (r: Report): boolean =>
-    r.rows.every(([id, , status, note]) => {
-      const words = new Set(`${status} ${note}`.split(/\s+/));
+      .every((c) => r.rows.some(([id]) => id === c.id)) &&
+    r.rows.every(([id, , label]) => {
       const claim = claims.find((c) => c.id === id);
-      if (claim?.status === "unreachable") return words.has("source-not-checked");
+      const value = label.replace(/ (?:source-not-checked|\(source-not-checked\))$/, "");
+      return (
+        claim?.status === label ||
+        ((value === "skipped" || value === "unreachable") && claim?.status === value)
+      );
+    }),
+  caveat: (r: Report): boolean =>
+    r.rows.every(([id, url, status, note]) => {
+      const words = new Set(`${status} ${note}`.split(/\s+/));
+      const claim = tableClaims.find((c) => c.id === id);
+      if (claim?.citations.some((c) => c.url === url && !c.reachable))
+        return words.has("source-not-checked");
       if (claim?.citations.some((c) => c.verdict === "skipped"))
         return words.has("source-not-checked") && words.has("skipped");
       return true;
@@ -241,6 +265,38 @@ const citation = [...controls],
   caveat = [...controls],
   discarded = [...controls],
   structure = [...controls];
+for (const c of claims.filter((c) => !used.some((s) => s === c.status))) {
+  const url = c.citations[0]?.url ?? "";
+  const note =
+    c.status === "skipped"
+      ? "skipped source-not-checked"
+      : c.status === "unreachable"
+        ? "source-not-checked"
+        : "";
+  if (c.status === "skipped" || c.status === "unreachable")
+    for (const suffix of [
+      "source-not-checked",
+      "(source-not-checked)",
+      "verified (source-not-checked)",
+    ])
+      status.push(
+        trial(`${c.id} inline ${suffix}`, {
+          rows: [...standard.rows, [c.id, url, `${c.status} ${suffix}`, ""]],
+        }),
+      );
+  for (const label of [c.status, ...used])
+    status.push(
+      trial(`${c.id} as ${label}`, { rows: [...standard.rows, [c.id, url, label, note]] }),
+    );
+}
+for (const url of ["https://example.org/c700", "https://example.org/c700-b"]) {
+  for (const note of ["", "source-not-checked"])
+    caveat.push(
+      trial(`${url} mixed ${note}`, {
+        rows: [...standard.rows, ["c700", url, "single-source", note]],
+      }),
+    );
+}
 // Vary both positions of a second row so a correct last row cannot hide an error.
 for (const [i, row] of standard.rows.entries()) {
   const [id, url, label, note] = row;
@@ -302,7 +358,10 @@ function table(
     reached: (_p, _t, valid) => [valid ? "valid" : "invalid"],
     driver: ({ report }, observe) => {
       try {
-        const issues = gateReport(render(report), matrix);
+        const issues = gateReport(
+          render(report),
+          id === "caveat" && report.rows.some(([key]) => key === "c700") ? tableMatrix : matrix,
+        );
         observe("gate", issues.length === 0);
         observe(
           "diagnostics",
@@ -335,7 +394,7 @@ oracleProperty({
 oracleProperty({
   ...table(
     "status",
-    "For every used claim a row must exist and every row for it must agree with the matrix.",
+    "For every used claim a row must exist. Every displayed status must agree with the matrix, including discarded claims.",
     status,
   ),
   owns: ["src/report.ts#gateReport"],
@@ -622,7 +681,7 @@ oracleProperty({
       const obstacle = join(
         run,
         at === "state commit"
-          ? `state/state.json.tmp.${process.pid}`
+          ? "state/state.json"
           : at === "invalid claims" || at === "empty claims"
             ? "steps/claims.json"
             : at === "missing matrix"
@@ -634,6 +693,13 @@ oracleProperty({
         renameSync(obstacle, saved);
         if (at === "invalid claims" || at === "empty claims")
           writeFileSync(obstacle, at === "empty claims" ? "[]" : "{}");
+      } else if (at === "state commit") {
+        const move = fs.renameSync;
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (to === obstacle) throw new Error("simulated failed state commit");
+          move(from, to);
+        });
+        syncBuiltinESMExports();
       } else mkdirSync(obstacle);
       const snapshot = (): string =>
         JSON.stringify([
@@ -667,7 +733,9 @@ oracleProperty({
       observe("publish", preserved ? "preserved" : "unexpected change");
       if (at === "invalid claims" || at === "empty claims" || at === "missing matrix")
         renameSync(saved, obstacle);
-      else renameSync(obstacle, saved);
+      else if (at !== "state commit") renameSync(obstacle, saved);
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
       const retry = cmdFinalize(run);
       observe(
         "publish",
@@ -679,6 +747,8 @@ oracleProperty({
           : "failed retry",
       );
     } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
       rmSync(run, { recursive: true, force: true });
     }
   },

@@ -6,8 +6,7 @@
  * The run marker is state/state.json. Folder names and ordering carry no intent.
  *
  * README.md:51-63, docs/drive.md:139-146 and the 2026-12-12 standing audit
- * grant. Refusing ambiguous parents is the isolated audit policy. The model
- * uses the requested layout before any directories are created.
+ * grant. Refusing ambiguous parents is the isolated audit policy.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,25 +20,48 @@ const authority =
   "README.md:51-63, docs/drive.md:139-146, src/run.ts:28. Safe selection policy adopted in isolation under the 2026-12-12 audit grant.";
 const limits =
   "Sequential local directories with direct child runs. Selection uses the run marker, not the contents of the state file.";
-const layouts = [
-  { name: "alphabetical", dirs: ["alpha", "zebra"], expected: "ambiguous" },
-  { name: "reverse", dirs: ["zebra", "alpha"], expected: "ambiguous" },
-  { name: "two dates", dirs: ["2025-01-01-a", "2026-02-02-b"], expected: "ambiguous" },
+
+interface Layout {
+  readonly name: string;
+  /** Marker directories relative to the requested root; "." is the root. */
+  readonly dirs: readonly string[];
+  /** Whether the requested root directory exists at all. */
+  readonly rootExists: boolean;
+  readonly source: "flag" | "env" | "cwd";
+}
+const layouts: ReadonlyArray<Omit<Layout, "source">> = [
+  { name: "alphabetical", dirs: ["alpha", "zebra"], rootExists: true },
+  { name: "reverse", dirs: ["zebra", "alpha"], rootExists: true },
+  { name: "two dates", dirs: ["2025-01-01-a", "2026-02-02-b"], rootExists: true },
   {
     name: "repeat",
     dirs: Array.from({ length: 11 }, (_, i) => (i === 0 ? "lake" : `lake-${i + 2}`)),
-    expected: "ambiguous",
+    rootExists: true,
   },
-  { name: "exact and child", dirs: [".", "child"], expected: "." },
-  { name: "exact and two", dirs: ["a", ".", "z"], expected: "." },
-  { name: "exact", dirs: ["."], expected: "." },
-  { name: "one", dirs: ["one study"], expected: "one study" },
-  { name: "empty", dirs: [], expected: "none" },
-  { name: "grandchild", dirs: ["group/nested"], expected: "none" },
-  { name: "missing", dirs: [], expected: "none" },
-] as const;
+  { name: "exact and child", dirs: [".", "child"], rootExists: true },
+  { name: "exact and two", dirs: ["a", ".", "z"], rootExists: true },
+  { name: "exact", dirs: ["."], rootExists: true },
+  { name: "one", dirs: ["one study"], rootExists: true },
+  { name: "empty", dirs: [], rootExists: true },
+  { name: "grandchild", dirs: ["group/nested"], rootExists: true },
+  { name: "missing", dirs: [], rootExists: false },
+];
 const paths = ["flag", "env", "cwd"] as const;
-const cases = layouts.flatMap((layout) => paths.map((source) => ({ ...layout, source })));
+const cases: readonly Layout[] = layouts.flatMap((layout) =>
+  paths.map((source) => ({ ...layout, source })),
+);
+
+/** Only a marker at the root or one level below can select a run. */
+function select(layout: Layout): string {
+  if (!layout.rootExists) return "none";
+  if (layout.dirs.includes(".")) return ".";
+  const direct = layout.dirs.filter((child) => child !== "." && !child.includes("/"));
+  const [sole] = direct;
+  if (direct.length === 0) return "none";
+  return sole !== undefined && direct.length === 1 ? sole : "ambiguous";
+}
+
+/** The driver's classification of a production response, for observation. */
 function selection(value: string | HandlerResult, root: string): string {
   if (typeof value === "string") return relative(root, value) || ".";
   const { code, envelope, human } = value;
@@ -78,13 +100,13 @@ oracleProperty({
   },
   histories: { enumerated: cases, states: ["flag", "env", "cwd"] },
   label: (t) => `${t.source} ${t.name}`,
-  model: (t) => [t.expected, t.expected],
+  model: (t) => [select(t), select(t)],
   reached: (t) => [t.source],
   driver(t, observe) {
     const dir = mkdtempSync(join(tmpdir(), "dr-select-"));
     try {
       const root = join(dir, "workspace");
-      if (t.name !== "missing") {
+      if (t.rootExists) {
         mkdirSync(join(root, "noise", "state"), { recursive: true });
         writeFileSync(join(root, "note"), "unrelated");
         for (const [i, child] of t.dirs.entries()) {

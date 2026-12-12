@@ -14,6 +14,10 @@ export const runPolicySchema = z
 export type RunPolicy = Readonly<z.infer<typeof runPolicySchema>>;
 
 const runStateSchema = z.object({
+  acceptedClaimsHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   completed: z.array(stepSchema),
   created: z.string(),
   // Runs predating destination grouping retain their submitted-URL rule.
