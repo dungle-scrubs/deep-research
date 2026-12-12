@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/dungle-scrubs/deep-research/compare/v0.2.1...v0.2.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* validate research evidence across retries, publication and resume ([#58](https://github.com/dungle-scrubs/deep-research/issues/58)) ([375171d](https://github.com/dungle-scrubs/deep-research/commit/375171dd5e217c1c2c215f0e982db918b63a2487))
+
 ## [0.2.1](https://github.com/dungle-scrubs/deep-research/compare/v0.2.0...v0.2.1) (2026-12-09)
 
 
