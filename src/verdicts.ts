@@ -6,9 +6,10 @@ import { documentsFor } from "./documents.js";
 
 export { DocumentSet } from "./documents.js";
 
-import type { FetchStatus } from "./fetch.js";
+import type { FetchStatus, LedgerEntry } from "./fetch.js";
 import { readLedger } from "./fetch.js";
 import { runLayout } from "./rundir.js";
+import type { RunState } from "./state.js";
 import { normalizeUrl, urlHash } from "./url.js";
 import { formatZodIssues, parseJsonText } from "./util.js";
 
@@ -51,6 +52,7 @@ export type ClaimStatus =
   | "skipped";
 
 export interface CitationRow {
+  readonly locator?: string;
   readonly claimId: string;
   readonly url: string;
   readonly normalized: string;
@@ -100,7 +102,8 @@ function normalizeQuoteText(text: string): string {
       // i, and fold final sigma regardless of its position in the quote/page.
       .replace(/[^\u0131]+/gu, (part) => part.toUpperCase().toLowerCase())
       .replaceAll("ς", "σ")
-      .replace(/\p{P}/gu, "")
+      // Retain signed numbers and their separators while discarding prose punctuation.
+      .replace(/([-+−]?[.,٫]?\p{Nd}+(?:\p{P}\p{Nd}+)*)|\p{P}/gu, "$1")
       .replace(/\s+/gu, " ")
       .trim()
   );
@@ -115,23 +118,27 @@ const QUOTE_WINDOW_FACTOR = 3;
  *  token, and the span from first to last matched token covers at most
  *  QUOTE_WINDOW_FACTOR times the quote token count. */
 function containsQuote(page: string, quote: string): boolean {
-  if (page.includes(quote)) return true;
+  // Text excerpts may start inside a word, but never split a number.
+  const startsNumeric = /^[-+−]?[.,٫]?\p{Nd}/u.test(quote);
+  const endsNumeric = /\p{Nd}$/u.test(quote);
+  for (let at = page.indexOf(quote); at !== -1; at = page.indexOf(quote, at + 1)) {
+    const end = at + quote.length;
+    if (startsNumeric && /[\p{Nd}\p{P}+−]$/u.test(page.slice(0, at))) continue;
+    if (endsNumeric && /^[\p{Nd}\p{P}]/u.test(page.slice(end))) continue;
+    return true;
+  }
   const tokens = quote.split(" ");
   const pageTokens = page.split(" ");
   const limit = tokens.length * QUOTE_WINDOW_FACTOR;
-  const starts: number[] = [];
-  for (let index = 0; index < pageTokens.length; index += 1) {
-    if (pageTokens[index] === tokens[0]) starts.push(index);
-  }
-  for (const start of starts) {
+  for (const [start, first] of pageTokens.entries()) {
+    if (first !== tokens[0]) continue;
     let next = 0;
-    for (let index = start; index < pageTokens.length; index += 1) {
-      if (pageTokens[index] === tokens[next]) next += 1;
-      if (next === tokens.length) {
-        if (index - start + 1 <= limit) return true;
-        break;
-      }
-      if (index - start + 1 >= limit) break;
+    const end = Math.min(start + limit, pageTokens.length);
+    for (let index = start; index < end; index += 1) {
+      const word = pageTokens[index];
+      if (word === tokens[next]) next += 1;
+      else if (word === "no" || word === "not" || word === "never") break;
+      if (next === tokens.length) return true;
     }
   }
   return false;
@@ -141,12 +148,14 @@ function containsQuote(page: string, quote: string): boolean {
  *  incoming batch (plain index paths) and the 1-based batch number when
  *  rechecking an accepted batch after a ledger change. Each hit carries its
  *  entry so callers can match history against resubmissions without parsing. */
-function quoteIssues(
+export function quoteIssues(
   entries: readonly VerdictEntry[],
   runDir: string,
   historicalBatch: number | null,
+  ledger: ReadonlyMap<string, LedgerEntry> = new Map(
+    readLedger(runDir).map((entry) => [entry.normalized, entry]),
+  ),
 ): { readonly entry: VerdictEntry; readonly issue: VerdictIssue }[] {
-  const ledger = new Map(readLedger(runDir).map((entry) => [entry.normalized, entry]));
   // Many claims can cite one page. Normalize and read each document only once.
   const pages = new Map<string, string | null>();
   const issues: { readonly entry: VerdictEntry; readonly issue: VerdictIssue }[] = [];
@@ -349,9 +358,12 @@ export function deriveMatrix(
   entries: readonly VerdictEntry[],
   runDir: string,
   derivedAt: string,
+  identity?: RunState["documentIdentity"],
+  ledger: ReadonlyMap<string, LedgerEntry> = new Map(
+    readLedger(runDir).map((entry) => [entry.normalized, entry]),
+  ),
 ): Matrix {
-  const documents = documentsFor(claims);
-  const ledger = new Map(readLedger(runDir).map((entry) => [entry.normalized, entry.status]));
+  const documents = documentsFor(claims, { identity, ledger });
   const verdictFor = new Map<string, z.infer<typeof verdictValueSchema>>();
   const conflictClaims = new Set<string>();
   for (const entry of entries) {
@@ -362,13 +374,14 @@ export function deriveMatrix(
   const matrixClaims: MatrixClaim[] = claims.map((claim) => {
     const rows: CitationRow[] = claim.citations.map((citation) => {
       const normalized = normalizeUrl(citation.url);
-      const ledgerStatus = ledger.get(normalized) ?? null;
+      const ledgerStatus = ledger.get(normalized)?.status ?? null;
       // A quote-exempt document must never contribute unchecked support.
       const reachable = !skipsQuoteCheck(ledgerStatus);
       return {
         claimId: claim.id,
         document: documents.documentOf(citation.url),
         ledgerStatus,
+        locator: citation.locator,
         normalized,
         reachable,
         url: citation.url,

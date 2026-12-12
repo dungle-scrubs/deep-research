@@ -57,7 +57,9 @@ node dist/dr.mjs help gaps
 ```
 
 Runs live in `YYYY-MM-DD-slug/` under the cwd, `--root <dir>`, or
-`DR_ROOT`. Every command takes `--json` (envelope
+`DR_ROOT`. Pass the run directory printed by `dr new` as `--root` on later
+commands. A parent directory works only when it contains a single run.
+Every command takes `--json` (envelope
 `{ok, run, step, errors[]}`). Exits: 0 ok, 1 usage, 2 gate/validation,
 3 nothing takeable, 4 internal. Drive also uses exit 1 for config/privacy
 refusals and exit 2 for worker failures or fixed caps.
@@ -112,6 +114,7 @@ dr retry-fetch
 
 The selection lasts for that invocation; there is no config file.
 `DR_FETCH_TIER=plain` selects plain first, including on `retry-fetch`.
+Retry while verdicts are open. Review recovered sources before the last batch.
 Retries keep `ok` entries unchanged and attempt each non-ok URL through
 scraper by default. SSRF checks, robots rules, per-origin document pacing,
 the 15-second attempt deadline, and the 5 MiB stored-document cap apply to

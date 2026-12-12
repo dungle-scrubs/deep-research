@@ -16,6 +16,8 @@ export type RunPolicy = Readonly<z.infer<typeof runPolicySchema>>;
 const runStateSchema = z.object({
   completed: z.array(stepSchema),
   created: z.string(),
+  // Runs predating destination grouping retain their submitted-URL rule.
+  documentIdentity: z.literal("final-url-v1").optional(),
   policy: runPolicySchema.optional(),
   step: z.union([stepSchema, z.literal("done")]),
   topic: z.string(),
@@ -50,5 +52,5 @@ export function writeState(runDir: string, state: RunState): void {
 }
 
 export function initialState(topic: string, created: string, step: StepName): RunState {
-  return { completed: [], created, step, topic, version: 1 };
+  return { completed: [], created, documentIdentity: "final-url-v1", step, topic, version: 1 };
 }

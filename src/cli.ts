@@ -2,7 +2,7 @@ import { writeSync } from "node:fs";
 import { Command } from "commander";
 import type { EngineCommand } from "./commands/execute.js";
 import { execute } from "./commands/execute.js";
-import { locateRun, noRunFound } from "./commands/shared.js";
+import { locateRun } from "./commands/shared.js";
 import { drive, isSecretRun, sealDriveResult } from "./drive.js";
 import { driveConfigTemplate, readDriveConfig } from "./drive-config.js";
 import type { HandlerResult } from "./envelope.js";
@@ -28,7 +28,7 @@ function emit(result: HandlerResult, asJson: boolean): void {
 async function inRun(opts: CliOpts, command: (run: string) => EngineCommand): Promise<void> {
   const root = resolveRoot({ rootFlag: opts.root });
   const run = locateRun(root);
-  emit(run ? await execute(command(run)) : noRunFound(root), opts.json === true);
+  emit(typeof run === "string" ? await execute(command(run)) : run, opts.json === true);
 }
 function common(command: Command): Command {
   return command
@@ -174,12 +174,13 @@ export function buildProgram(): Command {
       .command("help")
       .description("Pipeline overview, or per-step detail")
       .argument("[step]", "pipeline step"),
-  ).action(async (step: string | undefined, opts: CliOpts) =>
+  ).action(async (step: string | undefined, opts: CliOpts) => {
+    const run = locateRun(resolveRoot({ rootFlag: opts.root }));
     emit(
-      await execute({ kind: "help", run: locateRun(resolveRoot({ rootFlag: opts.root })), step }),
+      await execute({ kind: "help", run: typeof run === "string" ? run : null, step }),
       opts.json === true,
-    ),
-  );
+    );
+  });
   return program;
 }
 function crash(kind: string, error: unknown): void {

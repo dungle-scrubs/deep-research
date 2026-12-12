@@ -26,7 +26,7 @@ Out of scope for v1: the CLI calling any model API; server or daemon mode; npm p
 - **Caller**: the human or agent session driving the run. The caller chooses and runs the model for each caller step.
 - **Claim**: one atomic factual statement extracted from search output, a JSON object in `claims.json`.
 - **Citation**: a URL plus locator (quote or anchor) supporting a claim.
-- **Document**: a cited URL after normalization. One normalized URL is one document.
+- **Document**: a group of citations that count as one source under the run’s URL and study grouping rules.
 - **Verdict**: the caller's per-(claim, citation) judgment: `supported`, `partial`, `not-found`, or `contradicts`.
 - **Status**: a claim-level label. Derived statuses: `verified`, `single-source`, `misrepresented`, `not-found`, `unreachable`. Caller-set status: `conflict`.
 - **Gate**: a deterministic check between stages that MUST pass before the run advances.
@@ -50,7 +50,7 @@ The CLI is a deterministic shell: state, validation, fetching, derivation, gatin
 | `dr new <topic> [--root <dir>]` | Create a run directory under the current working directory (or `--root` / `DR_ROOT`), named `YYYY-MM-DD-slug/`. Copy prompt templates into `prompts/`. Initialize `state.json` at step `brief`. |
 | `dr next [--json]` | Name exactly one takeable step. If the step is a CLI step, execute it. Print (or emit) the step's prompt, the expected output location, and the help pointer. |
 | `dr fulfill <step> <file> [--json]` | Validate the file against the step's schema or structural checks; on success, advance state. CLI derivations (status computation) run at fulfill of `verdicts`. |
-| `dr retry-fetch [--json]` | Re-attempt unreachable URLs. Idempotent; already-fetched pages are kept. |
+| `dr retry-fetch [--json]` | Retry failed URLs while verdicts are open. Keep successful fetches. |
 | `dr status [--json]` | Run summary: current step, steps completed, coverage counts, unreachable count. |
 | `dr help [<step>] [--json]` | Pipeline overview, or per-step: purpose, prompt template, what good output looks like, recommended intelligence (a choose-model query plus a plain-language line). |
 
@@ -95,7 +95,7 @@ Parallelism is the caller's affair: the K follow-up searches in step 4 run on an
 
 ## URL normalization and independence
 
-Normalize: lowercase scheme and host, strip fragment, strip tracking query parameters (a built-in list), resolve trailing-slash equivalence. One normalized URL is one document; the same URL cited twice is never independence. Independence beyond URL identity is caller judgment expressed through `sameStudyAs`.
+Normalize: lowercase scheme and host, strip fragment, strip tracking query parameters (a built-in list), resolve trailing-slash equivalence. Count distinct normalized submitted URLs after `sameStudyAs` merges for the input minimum. For new runs, also merge successful fetches with the same normalized final URL when deriving support and reachable document counts. Preserve every submitted URL and locator. Each distinct claim and normalized submitted URL pair requires its own verdict. A run without a document identity rule keeps its original grouping.
 
 ## Fetching (step 6)
 

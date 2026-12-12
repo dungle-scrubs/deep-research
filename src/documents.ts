@@ -1,4 +1,6 @@
 import type { ClaimsFile } from "./claims.js";
+import type { LedgerEntry } from "./fetch.js";
+import type { RunState } from "./state.js";
 import { normalizeUrl } from "./url.js";
 
 /** Union-find over documents: nodes are normalized URLs; sameStudyAs
@@ -46,10 +48,28 @@ export class DocumentSet {
   }
 }
 
-export function documentsFor(claims: ClaimsFile): DocumentSet {
+export function documentsFor(
+  claims: ClaimsFile,
+  evidence?: {
+    readonly identity: RunState["documentIdentity"];
+    readonly ledger: ReadonlyMap<string, LedgerEntry>;
+  },
+): DocumentSet {
   const documents = new DocumentSet();
+  // Only compare observed destinations. A scraper may return the submitted
+  // URL without establishing where it finally landed.
+  const firstSource = new Map<string, string>();
   for (const claim of claims) {
-    for (const citation of claim.citations) documents.add(citation.url, citation.sameStudyAs);
+    for (const citation of claim.citations) {
+      documents.add(citation.url, citation.sameStudyAs);
+      if (evidence?.identity !== "final-url-v1") continue;
+      const entry = evidence.ledger.get(normalizeUrl(citation.url));
+      if (entry?.status !== "ok" || !entry.finalUrl) continue;
+      const destination = normalizeUrl(entry.finalUrl);
+      const first = firstSource.get(destination);
+      if (first) documents.add(citation.url, first);
+      else firstSource.set(destination, citation.url);
+    }
   }
   return documents;
 }

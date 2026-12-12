@@ -1,58 +1,53 @@
 import * as fs from "node:fs";
 import { runLayout } from "./rundir.js";
-import { STEP_ORDER, STEPS, type StepName } from "./steps.js";
-import { readTemplates } from "./templates.js";
+import { STEP_ORDER, STEPS } from "./steps.js";
+import { readTemplate, readTemplates } from "./templates.js";
 
 export const TOPIC_SLOT = "{{TOPIC}}";
 export const QUESTIONS_SLOT = "{{QUESTIONS}}";
 
-/** Steps that ship a prompt template (STEPS[name].template != null). */
-export type TemplateStep = Exclude<StepName, "fetch" | "finalize">;
-const TEMPLATE_STEPS: readonly TemplateStep[] = STEP_ORDER.filter(
-  (step): step is TemplateStep => step !== "fetch" && step !== "finalize",
-);
-
-function templateName(step: TemplateStep): string {
-  return STEPS[step].template?.replace(/\.md$/, "") ?? step;
-}
+const templateNames = STEP_ORDER.flatMap((step) => {
+  const file = STEPS[step].template;
+  return file ? [file.replace(/\.md$/, "")] : [];
+});
 
 export function substituteTopic(template: string, topic: string): string {
-  return template.replaceAll(TOPIC_SLOT, topic);
+  return template.replaceAll(TOPIC_SLOT, () => topic);
 }
 
-export function substituteQuestions(template: string, questions: readonly string[]): string {
-  const numbered = questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
-  return template.replaceAll(QUESTIONS_SLOT, numbered);
-}
-
-/** Render every prose prompt for a new run. Gaps questions are not known
- *  yet at creation time, so the follow-up copy keeps the {{QUESTIONS}}
- *  slot; `dr next` fills it once the gaps step is fulfilled. */
-export function renderAllPrompts(topic: string): Record<TemplateStep, string> {
-  const files = readTemplates(TEMPLATE_STEPS.map(templateName));
-  const rendered = {} as Record<TemplateStep, string>;
-  for (const step of TEMPLATE_STEPS) {
-    const template = files.get(templateName(step));
-    if (template === undefined) throw new Error(`missing template for ${step}`);
-    rendered[step] = substituteTopic(template, topic);
-  }
-  return rendered;
-}
-
-/** Fill the run's follow-up prompt copy with the gaps question list. */
+/** Fill only slots from the template. Text supplied by the caller can
+ * itself contain either placeholder or a JavaScript replacement pattern. */
 export function renderFollowupWithQuestions(
-  followupCopy: string,
+  runDir: string,
   topic: string,
   questions: readonly string[],
 ): string {
-  return substituteQuestions(substituteTopic(followupCopy, topic), questions);
+  const layout = runLayout(runDir);
+  const copy = fs.readFileSync(layout.prompt("followup"), "utf8");
+  const numbered = questions.map((q, i) => `${i + 1}. ${q}`).join("\n");
+  if (!topic.includes(QUESTIONS_SLOT)) return copy.replaceAll(QUESTIONS_SLOT, () => numbered);
+
+  // Older runs only have the rendered copy. Use the installed template
+  // for those runs only when it reproduces the saved copy exactly.
+  const original = layout.prompt("followup.template");
+  const template = fs.existsSync(original)
+    ? fs.readFileSync(original, "utf8")
+    : readTemplate("followup");
+  if (substituteTopic(template, topic) !== copy)
+    throw new Error(
+      "Cannot distinguish question slots in the edited followup prompt. Restore its original template and prompt copy.",
+    );
+  return template
+    .split(QUESTIONS_SLOT)
+    .map((part) => substituteTopic(part, topic))
+    .join(numbered);
 }
 
 export function writePrompts(runDir: string, topic: string): void {
-  const rendered = renderAllPrompts(topic);
   const layout = runLayout(runDir);
-  fs.mkdirSync(layout.promptsDir, { recursive: true });
-  for (const step of TEMPLATE_STEPS) {
-    fs.writeFileSync(layout.prompt(templateName(step)), rendered[step], "utf8");
+  for (const [name, template] of readTemplates(templateNames)) {
+    if (name === "followup" && topic.includes(QUESTIONS_SLOT))
+      fs.writeFileSync(layout.prompt("followup.template"), template, "utf8");
+    fs.writeFileSync(layout.prompt(name), substituteTopic(template, topic), "utf8");
   }
 }

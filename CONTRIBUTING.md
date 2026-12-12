@@ -22,6 +22,11 @@ Node via mise. pnpm is the package manager (Corepack or standalone).
 - `pnpm test` - the full suite; the e2e tests drive the built binary.
 - `pnpm smoke` - fixture run end to end; exits green or the script fails.
 
+The test suite includes the oracle histories. Run `pnpm test:oracles` for
+mutation testing across the owned source files. Check the baseline line
+before reading the gap count. A provisional result means at least one law
+failed on unchanged code. A completed run can still have gaps.
+
 Lefthook runs Biome and tsc on staged files at pre-commit and TruffleHog at
 pre-push once installed (`pnpm exec lefthook install`).
 

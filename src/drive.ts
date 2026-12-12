@@ -268,7 +268,8 @@ async function driveInner(options: DriveOptions): Promise<HandlerResult> {
       const lease = creationLease ?? acquireMutation(run);
       release = lease.release;
       const dir = run;
-      if (readState(dir).step === "done") return doneResult(dir);
+      const leasedState = readState(dir);
+      if (leasedState.step === "done") return doneResult(dir, leasedState);
       const layout = runLayout(dir);
       const save = (): void => {
         saveJson(layout.driveJournalFile, journal);
@@ -475,7 +476,7 @@ async function driveInner(options: DriveOptions): Promise<HandlerResult> {
         if (abort.signal.aborted) return stop(dir, "E208", "parent canceled work");
         tail?.drain();
         const state = readState(dir);
-        if (state.step === "done") return doneResult(dir);
+        if (state.step === "done") return doneResult(dir, state);
         if (state.step === "brief") {
           const file = path.join(layout.driveDir, "brief.md");
           savePrivate(
@@ -541,7 +542,10 @@ async function driveInner(options: DriveOptions): Promise<HandlerResult> {
         activeJournal.evidenceHash = evidenceHash;
         const fetched = evidence(dir);
         const claims = readClaimsFile(dir);
-        const documents = documentsFor(claims);
+        const documents = documentsFor(claims, {
+          identity: state.documentIdentity,
+          ledger: new Map(fetched.ledger.map((entry) => [entry.normalized, entry])),
+        });
         activeJournal.diagnostics = claims.flatMap((claim) => {
           const reachable = new Set(
             claim.citations

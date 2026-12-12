@@ -1,3 +1,6 @@
 .scratch/
 node_modules/
 dist/
+AGENTS.local.md
+CLAUDE.local.md
+.oracle-gaps-*/

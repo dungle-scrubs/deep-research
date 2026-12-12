@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { parseClaims } from "../claims.js";
 import { fail, type HandlerResult, ok } from "../envelope.js";
 import type { StepContext } from "../handlers.js";
+import { publishFiles } from "../publication.js";
 import { runLayout } from "../rundir.js";
 import { writeState } from "../state.js";
 import { countBy, errorMessage } from "../util.js";
@@ -35,21 +36,33 @@ export function fulfillVerdicts(context: StepContext): HandlerResult {
     const verdictBatches = [...batches, validated.entries];
     const entries = verdictBatches.flat();
     const remaining = unresolvedPairs(claims, entries);
-    const matrix = deriveMatrix(claims, entries, runDir, new Date().toISOString());
+    const matrix = deriveMatrix(
+      claims,
+      entries,
+      runDir,
+      new Date().toISOString(),
+      state.documentIdentity,
+    );
     const summary = [...countBy(matrix.claims, (claim) => claim.status)]
       .map(([status, n]) => `${status}: ${n}`)
       .join(", ");
     const step = remaining === 0 ? "briefing" : "verdicts";
 
-    fs.writeFileSync(layout.step("verdicts.json"), `${JSON.stringify(entries, null, 2)}\n`, "utf8");
-    fs.writeFileSync(layout.matrixFile, `${JSON.stringify(matrix, null, 2)}\n`, "utf8");
-    // claims.json is an input only. Never derive by rewriting it.
-    writeState(runDir, {
-      ...state,
-      completed: remaining === 0 ? [...state.completed, "verdicts"] : state.completed,
-      step,
-      verdictBatches,
-    });
+    const failure = publishFiles(
+      { runDir, step: "verdicts", next: step, operation: "verdicts" },
+      [
+        [layout.step("verdicts.json"), `${JSON.stringify(entries, null, 2)}\n`],
+        [layout.matrixFile, `${JSON.stringify(matrix, null, 2)}\n`],
+      ],
+      () =>
+        writeState(runDir, {
+          ...state,
+          completed: remaining === 0 ? [...state.completed, "verdicts"] : state.completed,
+          step,
+          verdictBatches,
+        }),
+    );
+    if (failure) return failure;
     return ok(
       runDir,
       step,

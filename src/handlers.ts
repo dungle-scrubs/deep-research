@@ -1,38 +1,19 @@
-import * as fs from "node:fs";
 import { parseClaims } from "./claims.js";
 import { documentsFor } from "./documents.js";
-import { renderFollowupWithQuestions } from "./prompts.js";
 import { checkBriefingCoverage, readMatrixFile } from "./report.js";
-import { runLayout } from "./rundir.js";
 import type { RunState } from "./state.js";
 import type { StepName } from "./steps.js";
-import { errorMessage } from "./util.js";
-import { extractGapsQuestions, validateProse } from "./validate.js";
+import { validateProse } from "./validate.js";
 
-/** Per-step fulfillment handlers. Each caller step owns its validation and
- *  its post-write effects here; cmdFulfill is lookup, write, advance.
- *
- *  Verdict batches have a dedicated fulfillment command because they can
- *  keep the step open. Fetch and finalize execute through dr next. */
-
+/** Validation precedes publication of any step output. */
 export interface StepContext {
   readonly runDir: string;
   readonly state: RunState;
   readonly text: string;
 }
 
-export interface StepOutcome {
-  /** Extra line for the human message (e.g. the derivation summary). */
-  readonly summary: string | null;
-}
-
 export interface StepHandler {
-  /** E401 wording when this handler's post-write effects fail. */
-  readonly failureWord?: string;
-  /** Validate the fulfill text; one E205 violation string per problem. */
   validate(context: StepContext): readonly string[];
-  /** Runs after the step output is written. */
-  onComplete?(context: StepContext): StepOutcome;
 }
 
 function proseValidator(step: string): (context: StepContext) => readonly string[] {
@@ -50,20 +31,8 @@ const foundationHandler: StepHandler = {
 };
 
 const gapsHandler: StepHandler = {
-  failureWord: "gaps output saved but follow-up prompt update failed",
   validate(context) {
     return validateProse("gaps", context.text).map((v) => `E205: ${v}`);
-  },
-  onComplete(context) {
-    const layout = runLayout(context.runDir);
-    const { questions } = extractGapsQuestions(context.text);
-    const copy = fs.readFileSync(layout.prompt("followup"), "utf8");
-    fs.writeFileSync(
-      layout.prompt("followup"),
-      renderFollowupWithQuestions(copy, context.state.topic, questions),
-      "utf8",
-    );
-    return { summary: null };
   },
 };
 
@@ -116,17 +85,3 @@ export const STEP_HANDLERS: Readonly<Partial<Record<StepName, StepHandler>>> = {
   gaps: gapsHandler,
   synthesis: synthesisHandler,
 };
-
-/** Wrap handler onComplete failures with the handler's E401 wording. */
-export function runOnComplete(
-  handler: StepHandler,
-  context: StepContext,
-): { outcome: StepOutcome } | { error: string } {
-  if (!handler.onComplete) return { outcome: { summary: null } };
-  try {
-    return { outcome: handler.onComplete(context) };
-  } catch (error) {
-    const word = handler.failureWord ?? `${context.state.step} post-write effects failed`;
-    return { error: `E401: ${word}: ${errorMessage(error)}` };
-  }
-}

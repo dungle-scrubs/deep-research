@@ -4,7 +4,7 @@ import { fail, type HandlerResult, ok } from "../envelope.js";
 import { runLayout } from "../rundir.js";
 import { STEPS } from "../steps.js";
 import { errorMessage } from "../util.js";
-import { loadStateOrFail } from "./shared.js";
+import { loadStateOrFail, runFlag } from "./shared.js";
 
 export function promptForStep(runDir: string, step: keyof typeof STEPS): string {
   const meta = STEPS[step];
@@ -36,8 +36,8 @@ export function cmdNext(runDir: string): HandlerResult {
   const human =
     `Takeable step: ${state.step}\n` +
     `Summary: ${meta.summary}\n` +
-    `Write output to: ${meta.output} (then: dr fulfill ${state.step} <file>)\n` +
-    `Help: dr help ${state.step}\n` +
+    `Write output to: ${meta.output} (then: dr fulfill ${state.step} <file> ${runFlag(runDir)})\n` +
+    `Help: dr help ${state.step} ${runFlag(runDir)}\n` +
     `--- prompt (prompts/${meta.template}) ---\n${prompt}`;
   return ok(runDir, state.step, human, {
     kind: meta.kind,
