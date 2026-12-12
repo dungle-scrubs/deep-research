@@ -111,7 +111,9 @@ The CLI fetches every unique normalized cited URL once:
 
 ## Verdicts and status derivation (step 7)
 
-`steps/verdicts.json`:
+For this step, `dr next` and `dr help verdicts` suggest `steps/verdict-batch.json` for the caller's next batch. Submit that file or another separate draft with `dr fulfill verdicts <file>`. The CLI merges accepted batches into `steps/verdicts.json` and returns that path on success. Writing a draft over the merged file can erase accepted decisions.
+
+Example merged array in `steps/verdicts.json`
 
 ```json
 [

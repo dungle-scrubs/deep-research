@@ -46,6 +46,8 @@ import { vi } from "vitest";
 import { cmdCitations } from "../src/commands/citations.js";
 import { cmdRetryFetch } from "../src/commands/fetch.js";
 import { cmdFulfill } from "../src/commands/fulfill.js";
+import { cmdHelp } from "../src/commands/help.js";
+import { cmdNext } from "../src/commands/next.js";
 import { cmdStatus } from "../src/commands/status.js";
 import { writeLedger } from "../src/fetch.js";
 import { urlHash } from "../src/url.js";
@@ -352,7 +354,7 @@ oracleProperty({
   ],
   law: {
     statement:
-      "For every batch reject duplicates, count remaining pairs, recheck recovered support and permit correction. For every retry after verdicts close refuse without writing evidence.",
+      "For every batch use the advertised draft path without overwriting accepted decisions, reject duplicates, count remaining pairs, recheck recovered support and permit correction. For every retry after verdicts close refuse without writing evidence.",
     authority: `${owner}templates/verdict.md:3-7,57-66, tests/verdict-batches.test.ts:263-354`,
     limits:
       "Two claims with one source each. Synthetic plain fetch. No scraper or network failures.",
@@ -417,9 +419,24 @@ oracleProperty({
         JSON.stringify(before) === JSON.stringify(after);
       observe("call", ok ? "recovered" : preserved ? "retry refused" : "unexpected retry");
     };
+    const submitDraft = (batch: readonly unknown[]): ReturnType<typeof cmdFulfill> => {
+      const next = cmdNext(run);
+      const help = cmdHelp(run, "verdicts");
+      const output = next.envelope.data?.output;
+      if (
+        typeof output !== "string" ||
+        help.envelope.data?.output !== output ||
+        !next.human.includes(output) ||
+        !help.human.includes(output)
+      )
+        throw new Error("Missing or conflicting verdict batch instructions");
+      const file = join(run, output);
+      writeFileSync(file, JSON.stringify(batch));
+      return cmdFulfill({ runDir: run, step: "verdicts", file });
+    };
     const rejected = (batch: readonly unknown[], label: string): void => {
       const before = snapshot(run);
-      const { code, envelope } = submit(run, batch);
+      const { code, envelope } = submitDraft(batch);
       observe(
         "call",
         code === 2 &&
@@ -434,8 +451,10 @@ oracleProperty({
       );
     };
     try {
+      mkdirSync(join(run, "prompts"));
+      writeFileSync(join(run, "prompts/verdict.md"), "Judge the cited sources.");
       if (phase === "before") await retry();
-      const part = submit(run, [first]);
+      const part = submitDraft([first]);
       const pending = snapshot(run);
       observe(
         "call",
@@ -458,7 +477,7 @@ oracleProperty({
           last = [{ ...first, quote: original }, second];
         }
       }
-      const full = submit(run, last);
+      const full = submitDraft(last);
       const saved = snapshot(run);
       const state = JSON.parse(saved[0] ?? "{}");
       const matrix: import("../src/verdicts.js").Matrix = JSON.parse(saved[2] ?? "{}");
@@ -1028,11 +1047,35 @@ oracleProperty({
     const later = isLater(t);
     const skip = { claimId: "c001", url: a, verdict: "skipped" };
     const batch = later ? [skip] : [skip, { claimId: "c002", url: b, verdict: "skipped" }];
+    const support = { claimId: "c002", url: b, verdict: "supported", quote: original };
+    const retryAfterRepair = (file: string, saved: string, prior: readonly unknown[]): void => {
+      const before = snapshot(run);
+      const result = submit(run, batch);
+      observe(
+        "batch",
+        result.code === 4 &&
+          result.envelope.errors[0]?.startsWith("E401:") &&
+          isDeepStrictEqual(before, snapshot(run))
+          ? "retained"
+          : "lost history",
+      );
+      writeFileSync(file, saved);
+      const repaired = submit(run, batch);
+      const expected = [...prior, ...batch.map((entry) => ({ ...entry, note: "" }))];
+      const [state, verdicts] = snapshot(run);
+      observe(
+        "batch",
+        repaired.code === 0 &&
+          repaired.envelope.step === "briefing" &&
+          isDeepStrictEqual(JSON.parse(verdicts ?? "null"), expected) &&
+          isDeepStrictEqual(JSON.parse(state ?? "{}").verdictBatches?.flat(), expected)
+          ? "accepted"
+          : "blocked",
+      );
+    };
+    const accepted = later ? [{ ...support, note: "" }] : [];
     try {
-      if (
-        later &&
-        submit(run, [{ claimId: "c002", url: b, verdict: "supported", quote: original }]).code !== 0
-      ) {
+      if (later && submit(run, [support]).code !== 0) {
         observe("batch", "setup failed");
         return;
       }
@@ -1053,26 +1096,7 @@ oracleProperty({
           data.verdictBatches[0][0].verdict = "skipped";
           writeFileSync(state, JSON.stringify(data));
         } else writeFileSync(verdicts, JSON.stringify(JSON.parse(saved).slice(0, 1)));
-        const before = snapshot(run);
-        const result = submit(run, batch);
-        observe(
-          "batch",
-          result?.code === 4 &&
-            result.envelope.errors[0]?.startsWith("E401:") &&
-            isDeepStrictEqual(before, snapshot(run))
-            ? "retained"
-            : "lost history",
-        );
-        writeFileSync(file, saved);
-        const repaired = submit(run, batch);
-        observe(
-          "batch",
-          repaired?.code === 0 &&
-            repaired.envelope.step === "briefing" &&
-            JSON.parse(readFileSync(verdicts, "utf8")).length === 3
-            ? "accepted"
-            : "blocked",
-        );
+        retryAfterRepair(file, saved, [...accepted, conflict]);
         return;
       }
       if (t === "lost projection") {
@@ -1111,22 +1135,7 @@ oracleProperty({
       if (t === "wrong URL") rows[0].url = b;
       if (t === "missing ledger") renameSync(path, join(run, "saved"));
       else writeFileSync(path, JSON.stringify(rows));
-      const before = snapshot(run);
-      const result = submit(run, batch);
-      observe(
-        "batch",
-        result?.code === 4 &&
-          result.envelope.errors[0]?.startsWith("E401:") &&
-          isDeepStrictEqual(before, snapshot(run))
-          ? "retained"
-          : "accepted damage",
-      );
-      writeFileSync(path, prior);
-      const repaired = submit(run, batch);
-      observe(
-        "batch",
-        repaired.code === 0 && repaired.envelope.step === "briefing" ? "accepted" : "blocked",
-      );
+      retryAfterRepair(path, prior, accepted);
     } finally {
       rmSync(run, { recursive: true, force: true });
     }

@@ -8,7 +8,7 @@
  *
  * Kevin Frilot (dungle-scrubs), 2026-12-12. templates/verdict.md:17-27,57-66
  * and docs/drive.md:50-52. Bounded to synthetic studies and sequential writes.
- * Group membership, distinct pairs and final outcomes are given in the inputs.
+ * The model derives final outcomes from the studies and verdicts in each input.
  */
 import {
   existsSync,

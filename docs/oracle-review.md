@@ -48,7 +48,7 @@ pnpm exec oracle-gaps --package . --source src/commands/fulfill-verdicts.ts,src/
   --seed 1212 --contexts 5 --no-store
 ```
 
-The SHA-256 of the reviewed source and tests is `602484de0efa1a9c67b71599754f3b3d6be189c44c1e014609b3195574b9ab55`. Reproduce it from the repository root.
+The SHA-256 of the reviewed source and tests is `3d319105692f0712c425bfae49a77bf1961c69fc02548277ed630342b49c81ab`. Reproduce it from the repository root.
 
 ```sh
 git ls-files src tests | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
