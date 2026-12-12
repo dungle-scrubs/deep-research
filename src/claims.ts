@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { formatZodIssues, parseJsonText } from "./util.js";
 
@@ -24,6 +25,17 @@ export const claimsFileSchema = z.array(claimSchema).min(1);
 export type Citation = z.infer<typeof citationSchema>;
 export type Claim = z.infer<typeof claimSchema>;
 export type ClaimsFile = z.infer<typeof claimsFileSchema>;
+
+/** Preserve attribution even when an interrupted write loses the matrix.
+ * Moving a claim or citation within its list does not change its meaning. */
+export function claimsHash(claims: ClaimsFile): string {
+  const rows = claims
+    .map((claim) =>
+      JSON.stringify({ ...claim, citations: claim.citations.map((c) => JSON.stringify(c)).sort() }),
+    )
+    .sort();
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
 
 export interface ClaimsIssue {
   readonly path: string;

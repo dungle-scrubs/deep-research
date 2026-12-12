@@ -74,7 +74,10 @@ export class HcnStream {
         return;
       }
       const raw: unknown = JSON.parse(line);
-      const tagged = z.object({ kind: z.string() }).passthrough().parse(raw);
+      const tagged = z
+        .object({ kind: z.string().trim().min(1) })
+        .passthrough()
+        .parse(raw);
       switch (tagged.kind) {
         case "done":
           this.done = doneSchema.parse(raw);
@@ -92,19 +95,13 @@ export class HcnStream {
           break;
         case "message": {
           const message = z.object({ role: z.string(), text: z.string() }).parse(raw);
-          if (message.role === "assistant") this.text = message.text;
+          if (message.role === "assistant" && tagged.parentCallId === undefined)
+            this.text = message.text;
           break;
         }
-        case "token":
-        case "progress":
-        case "tool":
-        case "context":
-        case "compaction":
-        case "limit":
-        case "error":
-          break;
         default:
-          this.invalid = true;
+          // HCN adds informational event kinds. Only done ends a turn.
+          break;
       }
     } catch {
       this.invalid = true;
@@ -119,15 +116,16 @@ export class HcnStream {
     if (this.invalid || !done) return broken();
     // Hcn can report a native shutdown error followed by its authoritative
     // timeout. The terminal carries the reduced failure, not always the first.
+    const terminal = done.failure;
     if (
-      done.failure &&
+      terminal &&
       this.failures.length > 0 &&
-      !this.failures.some((failure) => failure.class === done.failure?.class)
+      !this.failures.some((failure) => failure.class === terminal.class)
     )
       return broken();
-    if (!done.failure && new Set(this.failures.map((failure) => failure.class)).size > 1)
+    if (!terminal && new Set(this.failures.map((failure) => failure.class)).size > 1)
       return broken();
-    const failure = done.failure ?? this.failures[0];
+    const failure = terminal ?? this.failures[0];
     if (done.cause === "clean") {
       if (failure || this.question || exitCode !== 0 || done.exitCode !== 0 || !this.text?.trim())
         return broken();

@@ -61,6 +61,12 @@ Supply another distinct document or remove/narrow the unsupported claim,
 then fulfill claims again at the same step. Already accepted earlier steps
 cannot be re-fulfilled. Start a new run if those artifacts must change.
 
+After fetching, new runs group successful responses that share a normalized
+final URL. The original URLs and locators remain in `citedBy`. A missing final
+URL adds no relationship. Runs created before this rule keep their original
+document grouping. A claim with only one supporting document remains
+`single-source`, even if two different links led to it.
+
 The count is an evidence-input floor. It does not prove reachability,
 entailment, truth, or complete research. Low reachable-document counts are
 saved as diagnostics in the drive journal, not a late gate that strands
@@ -141,6 +147,11 @@ dr status --root ./runs/<run> --json
 dr fulfill verdicts ./fixed-batch.json --root ./runs/<run> --json
 dr drive --resume ./runs/<run> --json
 ```
+
+Resume a completed run at its original absolute path. The CLI rechecks
+the evidence, report and saved exports without starting a worker. A moved
+run or changed export can return E401. Restore matching files to the
+original directory before retrying.
 
 Resume names an exact directory, without a topic or `--root`. The run-local
 config is frozen. An explicitly supplied resume config must match it,

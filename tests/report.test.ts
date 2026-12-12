@@ -63,7 +63,19 @@ function messages(violations: readonly GateViolation[]): string[] {
 
 describe("gateReport", () => {
   it("passes a status-mirrored report", () => {
-    const m = matrix([matrixClaim({})]);
+    const m = matrix([
+      matrixClaim({
+        citations: ["https://a.example/x", "https://b.example/y"].map((url) => ({
+          claimId: "c001",
+          url,
+          normalized: url,
+          document: url,
+          reachable: true,
+          ledgerStatus: "ok" as const,
+          verdict: "supported" as const,
+        })),
+      }),
+    ]);
     expect(gateReport(report(["| c001 | https://a.example/x | verified |"]), m)).toEqual([]);
   });
 

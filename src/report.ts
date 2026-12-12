@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
-import { CLAIM_ID_PATTERN, type Claim, type ClaimsFile } from "./claims.js";
+import type { Claim, ClaimsFile } from "./claims.js";
 import { runLayout } from "./rundir.js";
-import { hasUrl } from "./validate.js";
 import type { Matrix } from "./verdicts.js";
 
 const REQUIRED_SECTIONS = [
@@ -74,13 +73,12 @@ export function gateReport(report: string, matrix: Matrix): readonly GateViolati
   }
   if (violations.length > 0) return violations; // no point checking tables without sections
 
-  const evidence = sections.find((section) => section.heading.toLowerCase() === "evidence table");
-  const discarded = sections.find(
-    (section) => section.heading.toLowerCase() === "discarded claims",
-  );
-  const evidenceRows = evidence ? parseTable(evidence.body) : [];
+  // The required-section check above guarantees both bodies exist.
+  const bodyOf = (heading: string): string =>
+    (sections.find((section) => section.heading.toLowerCase() === heading) as Section).body;
+  const evidenceRows = parseTable(bodyOf("evidence table"));
   const header = (evidenceRows[0] ?? []).map((cell) => cell.toLowerCase());
-  const hasHeader = header[0] === "claim" && header[2] === "status";
+  const hasHeader = header[0] === "claim" && header[1] === "citation" && header[2] === "status";
   if (!hasHeader) {
     violations.push({
       fixableAt: fixable,
@@ -89,63 +87,54 @@ export function gateReport(report: string, matrix: Matrix): readonly GateViolati
   }
   const bodyRows = evidenceRows.slice(hasHeader ? 1 : 0);
 
-  const rowForClaim = new Map<string, string[]>();
-  for (const row of bodyRows) {
-    const id = row[0] ?? "";
-    if (CLAIM_ID_PATTERN.test(id)) rowForClaim.set(id, row);
+  const byId = new Map(matrix.claims.map((claim) => [claim.id, claim]));
+  const seen = new Set<string>();
+  const reject = (message: string): void => {
+    violations.push({ fixableAt: fixable, message });
+  };
+  for (const [id = "", citation = "", status = "", ...notes] of bodyRows) {
+    const claim = byId.get(id);
+    if (!claim) {
+      reject(`unknown evidence table claim: ${id}`);
+      continue;
+    }
+    seen.add(id);
+    // Retain inline caveats emitted by older workers.
+    const label = status.toLowerCase();
+    const inline =
+      (claim.status === "skipped" || claim.status === "unreachable") &&
+      label.startsWith(claim.status) &&
+      /^(?:\s+\(source-not-checked\)|(?:\s+|\s*[;/]\s*)source-not-checked)$/.test(
+        label.slice(claim.status.length),
+      );
+    if (label !== claim.status && !inline) {
+      reject(
+        `claim ${id}: evidence table status "${status}" does not match matrix status "${claim.status}"`,
+      );
+    }
+    const labels = [status, ...notes].join(" ").toLowerCase();
+    const unchecked = /\bsource-not-checked\b/.test(labels);
+    if (
+      claim.citations.some((c) => c.verdict === "skipped") &&
+      (!/\bskipped\b/.test(labels) || !unchecked)
+    ) {
+      reject(`claim ${id}: skipped citation used without the skipped/source-not-checked caveat`);
+    }
+    const cited = claim.citations.find((c) => c.url === citation);
+    if ((claim.status === "unreachable" || cited?.reachable === false) && !unchecked) {
+      reject(`claim ${id}: unreachable claim used without the source-not-checked caveat`);
+    }
+    if (!cited) {
+      reject(`claim ${id}: evidence table citation "${citation}" does not belong to this claim`);
+    }
   }
-  const discardedText = (discarded?.body ?? "").toLowerCase();
-
-  for (const claim of matrix.claims) {
-    const row = rowForClaim.get(claim.id);
-    if (["verified", "single-source", "conflict"].includes(claim.status)) {
-      if (!row) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id} (${claim.status}) is used but has no evidence table row`,
-        });
-        continue;
-      }
-      const statusCell = (row[2] ?? "").toLowerCase();
-      if (statusCell !== claim.status) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id}: evidence table status "${row[2] ?? ""}" does not match matrix status "${claim.status}"`,
-        });
-      }
-      const citationCell = row[1] ?? "";
-      if (!hasUrl(citationCell) && citationCell.length === 0) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id}: evidence table citation cell is empty`,
-        });
-      }
+  const discardedIds = new Set(bodyOf("discarded claims").match(/\bc\d{3,}\b/g));
+  for (const { id, status } of matrix.claims) {
+    if (["verified", "single-source", "conflict"].includes(status) && !seen.has(id)) {
+      reject(`claim ${id} (${status}) is used but has no evidence table row`);
     }
-    if (row && claim.citations.some((citation) => citation.verdict === "skipped")) {
-      const rowText = row.join(" ").toLowerCase();
-      if (!rowText.includes("skipped") || !rowText.includes("source-not-checked")) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id}: skipped citation used without the skipped/source-not-checked caveat`,
-        });
-      }
-    }
-    if (claim.status === "unreachable" && row) {
-      const rowText = row.join(" ").toLowerCase();
-      if (!rowText.includes("source-not-checked")) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id}: unreachable claim used without the source-not-checked caveat`,
-        });
-      }
-    }
-    if (["misrepresented", "not-found"].includes(claim.status)) {
-      if (!discardedText.includes(claim.id.toLowerCase())) {
-        violations.push({
-          fixableAt: fixable,
-          message: `claim ${claim.id} (${claim.status}) must be listed under Discarded claims`,
-        });
-      }
+    if (["misrepresented", "not-found"].includes(status) && !discardedIds.has(id)) {
+      reject(`claim ${id} (${status}) must be listed under Discarded claims`);
     }
   }
   return violations;

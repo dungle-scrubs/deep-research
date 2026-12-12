@@ -1,5 +1,6 @@
-import { type CitationsExport, CitationsUnavailableError, renderCitations } from "../citations.js";
+import { type CitationsExport, renderCitations } from "../citations.js";
 import { fail, type HandlerResult, ok } from "../envelope.js";
+import { inspectEvidence } from "../reader-evidence.js";
 import { loadStateOrFail } from "./shared.js";
 
 /** dr citations: the structured citation export for a run. Read-only;
@@ -20,13 +21,19 @@ export async function cmdCitations(
       `Unknown format: ${format}. Supported: json.`,
     );
   }
+  const evidence = inspectEvidence(runDir, loaded.state);
+  if (evidence.kind === "damaged")
+    return fail(4, runDir, loaded.state.step, [evidence.error], undefined, {
+      pendingReview: evidence.pending,
+    });
+  if (evidence.kind === "waiting")
+    return fail(1, runDir, loaded.state.step, [
+      "E104: citations are available after the first accepted verdict batch",
+    ]);
   let export_: CitationsExport;
   try {
-    export_ = renderCitations(runDir, new Date().toISOString());
+    export_ = renderCitations(runDir, new Date().toISOString(), evidence);
   } catch (error) {
-    if (error instanceof CitationsUnavailableError) {
-      return fail(1, runDir, loaded.state.step, [`E104: ${error.message}`], error.message);
-    }
     const message = error instanceof Error ? error.message : String(error);
     return fail(4, runDir, loaded.state.step, [`E401: cannot render citations: ${message}`]);
   }

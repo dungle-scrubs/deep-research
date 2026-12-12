@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { parseClaims } from "../claims.js";
 import { fail, type HandlerResult, ok } from "../envelope.js";
 import type { FetchTier, LedgerEntry } from "../fetch.js";
-import { fetchAll, readLedger } from "../fetch.js";
+import { completeLedger, fetchAll, readLedger, writeLedger } from "../fetch.js";
+import { type PublicationFile, publishFiles } from "../publication.js";
 import { runLayout } from "../rundir.js";
 import { STEPS } from "../steps.js";
 import { countBy, errorMessage } from "../util.js";
@@ -101,6 +103,11 @@ export async function cmdRetryFetch(
       "Fetch has not run yet; nothing to retry.",
     );
   }
+  if (state.step !== "verdicts") {
+    return fail(2, runDir, state.step, [
+      "E202: verdicts are closed; retry-fetch is only available during verdicts",
+    ]);
+  }
   let urls: string[];
   try {
     urls = citedUrls(runDir);
@@ -109,20 +116,64 @@ export async function cmdRetryFetch(
   }
   const tier = onlyUntriedScraper ? "scraper" : fetchTier("scraper");
   if (tier === null) return invalidTier(runDir, state.step);
-  const priorAttempts = new Map(
-    readLedger(runDir).map((entry) => [entry.normalized, entry.attempts]),
-  );
+  const previous = readLedger(runDir);
+  if (!completeLedger(previous, urls)) {
+    return fail(4, runDir, state.step, [
+      "E401: fetch ledger is missing, damaged or inconsistent with claims. Restore the ledger before retrying.",
+    ]);
+  }
+  const priorAttempts = new Map(previous.map((entry) => [entry.normalized, entry.attempts]));
+  const layout = runLayout(runDir);
+  let staging: string | undefined;
   let entries: readonly LedgerEntry[];
+  let changed: readonly LedgerEntry[];
   try {
-    entries = await fetchAll({ retryOnly: true, onlyUntriedScraper, runDir, tier, urls });
+    staging = mkdtempSync(join(runDir, ".retry-"));
+    const staged = runLayout(staging);
+    writeLedger(staging, previous);
+    entries = await fetchAll({ retryOnly: true, onlyUntriedScraper, runDir: staging, tier, urls });
+    changed = entries.filter((entry) => priorAttempts.get(entry.normalized) !== entry.attempts);
+    const files: PublicationFile[] = [];
+    for (const entry of changed) {
+      const raw = `${entry.hash}.raw`;
+      const txt = `${entry.hash}.txt`;
+      const hasRaw =
+        entry.status === "ok" ||
+        entry.status === "paywalled" ||
+        entry.status === "binary-unreadable";
+      files.push(
+        [join(layout.fetchedDir, raw), hasRaw ? { staged: join(staged.fetchedDir, raw) } : null],
+        [
+          join(layout.fetchedDir, txt),
+          entry.status === "ok" ? { staged: join(staged.fetchedDir, txt) } : null,
+        ],
+      );
+    }
+    if (changed.length > 0) {
+      mkdirSync(layout.fetchedDir, { recursive: true });
+      files.push([layout.ledgerFile, { staged: staged.ledgerFile }]);
+    }
+    const failure = publishFiles(
+      { runDir, step: state.step, next: state.step, operation: "retry", staging },
+      files,
+    );
+    if (failure) return failure;
   } catch (error) {
-    return fail(4, runDir, state.step, [`E401: retry-fetch failed: ${errorMessage(error)}`]);
+    const errors = [`E401: retry-fetch failed: ${errorMessage(error)}`];
+    if (staging) {
+      try {
+        rmSync(staging, { recursive: true });
+      } catch (cleanup) {
+        errors.push(`E401: cleanup failed: ${errorMessage(cleanup)}. Inspect ${staging}`);
+      }
+    }
+    return fail(4, runDir, state.step, errors);
   }
   const counts = summarize(entries);
   const human = `Retry-fetch complete: ${counts}\nLedger: ${runLayout(runDir).ledgerFile}`;
   return ok(runDir, state.step, human, {
     counts,
     ledger: entries,
-    entries: entries.filter((entry) => priorAttempts.get(entry.normalized) !== entry.attempts),
+    entries: changed,
   });
 }

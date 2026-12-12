@@ -38,7 +38,8 @@ dr help [<step>]   # pipeline overview or per-step detail
 Install with `npm install -g @dungle-scrubs/deep-research`; `dr help`
 carries the per-step details, emitted from the binary.
 
-`--root <dir>` or `DR_ROOT` sets the runs root (default: cwd). Every
+Use the exact directory printed by `dr new` as `--root <dir>` or `DR_ROOT`.
+A parent directory works only with a single run. Every
 command takes `--json` with the envelope `{ok, run, step, errors[]}`.
 Exit codes: 0 ok, 1 usage, 2 gate/validation failure, 3 nothing takeable,
 4 internal. On 2, fix the named violations in the named step and fulfill
@@ -118,7 +119,8 @@ Ordinary failures first - these are the tool working, not bugs:
 - Exit 2 with E207 lines: the final report gate; fix report.md.
 - Unreachable sources are outcomes, not failures: the run continues,
   the caveat system carries the uncertainty, and `dr retry-fetch`
-  re-attempts them.
+  re-attempts them while verdicts are open. Recheck recovered pages
+  before submitting the final batch.
 - A closed run (state done) can be read (`status`, `help`, `citations`)
   but not advanced.
 

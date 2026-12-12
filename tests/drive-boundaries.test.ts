@@ -420,21 +420,23 @@ describe("durable scheduler", () => {
   it.each(["gate", "done", "pre-commit"])(
     "preserves the %s result when cleanup fails",
     async (scenario) => {
-      vi.spyOn(hcn, "runHcn").mockResolvedValue({ kind: "result", text: "invalid" });
-      const stopped = await drive({
+      if (scenario === "done") {
+        fs.symlinkSync(process.execPath, path.join(root, "node"));
+        fs.copyFileSync(path.resolve(__dirname, "fixtures/hcn.mjs"), path.join(root, "hcn"));
+        fs.chmodSync(path.join(root, "hcn"), 0o755);
+        vi.stubEnv("PATH", root);
+      } else {
+        vi.spyOn(hcn, "runHcn").mockResolvedValue({ kind: "result", text: "invalid" });
+      }
+      const initial = await drive({
         topic: "Fixture",
         root,
         config: write("config.json", config()),
       });
-      const run = stopped.envelope.run ?? "";
+      if (scenario === "done") expect(initial.envelope.data?.gate).toBe("passed");
+      const run = initial.envelope.run ?? "";
       const layout = runLayout(run);
-      if (scenario === "done") {
-        fs.writeFileSync(layout.stateFile, JSON.stringify({ ...readState(run), step: "done" }));
-        fs.writeFileSync(
-          layout.matrixFile,
-          JSON.stringify({ coverage: { tier3: { unreachable: 1 } } }),
-        );
-      } else if (scenario === "pre-commit") {
+      if (scenario === "pre-commit") {
         fs.writeFileSync(layout.mutationFile, JSON.stringify({ token: "stale", pid: 99999999 }));
       }
       const resetGate = (): void => {

@@ -59,44 +59,43 @@ export function cmdNew(options: NewOptions, onCreated?: (runDir: string) => void
   const human =
     `Created run ${runDir}\n` +
     `Topic: ${topic}\n` +
-    `Next: dr next (step: brief; write to steps/brief.md, then dr fulfill brief <file>)`;
+    `Next: dr next ${runFlag(runDir)} (step: brief)`;
   return ok(runDir, "brief", human, { dir: runDir, topic });
 }
 
-export interface LocateOptions {
-  readonly runRoot?: string | undefined;
+export function runFlag(run: string): string {
+  return `--root '${run.replaceAll("'", "'\\''")}'`;
 }
 
-/** Locate the single run directory under root. A run directory is a
- *  directory containing state/state.json. */
-export function locateRun(root: string, options: LocateOptions = {}): string | null {
-  const explicit = options.runRoot;
-  if (explicit) {
-    const resolved = path.resolve(explicit);
-    if (fs.existsSync(runLayout(resolved).stateFile)) return resolved;
-    return null;
-  }
+/** An exact run takes priority. A parent is usable only with one candidate. */
+export function locateRun(root: string): string | HandlerResult {
+  if (fs.existsSync(runLayout(root).stateFile)) return root;
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
   } catch {
-    return null;
+    return noRunFound(root);
   }
-  const runs = entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(root, entry.name))
-    .filter((dir) => fs.existsSync(runLayout(dir).stateFile))
-    .sort();
-  if (runs.length === 0) {
-    // The root itself may be a run directory (e.g. --root points at it).
-    if (fs.existsSync(runLayout(root).stateFile)) return root;
-    return null;
+  let found: string | undefined;
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(root, entry.name);
+    if (!fs.existsSync(runLayout(dir).stateFile)) continue;
+    if (found) {
+      return fail(
+        1,
+        null,
+        null,
+        ["E102: multiple runs found. Pass --root <run-directory> to select one."],
+        "Multiple runs found. Use --root with the exact directory printed by dr new.",
+      );
+    }
+    found = dir;
   }
-  // Deterministic: newest dated name wins (names sort chronologically).
-  return runs[runs.length - 1] ?? null;
+  return found ?? noRunFound(root);
 }
 
-export function noRunFound(root: string): HandlerResult {
+function noRunFound(root: string): HandlerResult {
   return fail(
     1,
     null,

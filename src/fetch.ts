@@ -43,6 +43,24 @@ export function readLedger(runDir: string): LedgerEntry[] {
   }
 }
 
+/** A complete ledger has exactly one consistent row per cited URL. */
+export function completeLedger(entries: readonly LedgerEntry[], urls: readonly string[]): boolean {
+  const missing = new Set(urls.map(normalizeUrl));
+  return (
+    entries.length > 0 &&
+    entries.length === missing.size &&
+    entries.every(
+      (entry) =>
+        missing.delete(entry.normalized) &&
+        URL.canParse(entry.url) &&
+        normalizeUrl(entry.url) === entry.normalized &&
+        entry.hash === urlHash(entry.normalized) &&
+        Number.isSafeInteger(entry.attempts) &&
+        entry.attempts >= 1,
+    )
+  );
+}
+
 export function writeLedger(runDir: string, entries: readonly LedgerEntry[]): void {
   const layout = runLayout(runDir);
   fs.mkdirSync(layout.stateDir, { recursive: true });
@@ -180,6 +198,8 @@ export async function fetchAll(options: FetchEngineOptions): Promise<LedgerEntry
   const sleep = options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const now = options.now ?? (() => new Date());
   const previous = readLedger(options.runDir);
+  if (options.retryOnly && !completeLedger(previous, options.urls))
+    throw new Error("Cannot retry without the complete fetch ledger");
   const byNormalized = new Map(previous.map((entry) => [entry.normalized, entry]));
 
   const targets = [...new Set(options.urls.map(normalizeUrl))].filter((normalized) => {
@@ -227,32 +247,33 @@ export async function fetchAll(options: FetchEngineOptions): Promise<LedgerEntry
         finalUrl: null,
         tier: "scraper" as const,
       };
+      let result: ScrapeResult;
       try {
         if (fallback) await respectRateLimit(origin, clock, sleep, now);
-        const result = await scrapeFn(normalized, maxBytes, TIMEOUT_MS);
-        if (!result.ok) {
-          return { ...scraperBase, reason: result.reason, status: "unreachable" };
-        }
-        // Decode without an incomplete trailing UTF-8 sequence, which would
-        // expand to a replacement character and could exceed the byte cap.
-        const decoder = new TextDecoder();
-        const raw = Buffer.from(result.text).subarray(0, maxBytes);
-        const text = decoder.decode(raw, { stream: true });
-        if (text.trim().length === 0) {
-          return { ...scraperBase, reason: "scraper returned empty text", status: "unreachable" };
-        }
-        const buffer = Buffer.from(text);
-        writeDoc(fetchedDir, base.hash, buffer, text);
-        return {
-          ...scraperBase,
-          bytes: buffer.byteLength,
-          contentType: "text/markdown; charset=utf-8",
-          reason: null,
-          status: "ok",
-        };
+        result = await scrapeFn(normalized, maxBytes, TIMEOUT_MS);
       } catch {
         return { ...scraperBase, reason: "scraper failed", status: "unreachable" };
       }
+      if (!result.ok) {
+        return { ...scraperBase, reason: result.reason, status: "unreachable" };
+      }
+      // Decode without an incomplete trailing UTF-8 sequence, which would
+      // expand to a replacement character and could exceed the byte cap.
+      const decoder = new TextDecoder();
+      const raw = Buffer.from(result.text).subarray(0, maxBytes);
+      const text = decoder.decode(raw, { stream: true });
+      if (text.trim().length === 0) {
+        return { ...scraperBase, reason: "scraper returned empty text", status: "unreachable" };
+      }
+      const buffer = Buffer.from(text);
+      writeDoc(fetchedDir, base.hash, buffer, text);
+      return {
+        ...scraperBase,
+        bytes: buffer.byteLength,
+        contentType: "text/markdown; charset=utf-8",
+        reason: null,
+        status: "ok",
+      };
     };
 
     let verdict = guardCache.get(target.origin);
@@ -293,66 +314,28 @@ export async function fetchAll(options: FetchEngineOptions): Promise<LedgerEntry
 
     if (tier === "scraper") return runScraper(false);
 
+    let response: Response;
+    let buffer: Buffer;
     try {
-      const response = await fetchFn(normalized, {
+      response = await fetchFn(normalized, {
         redirect: "follow",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      const contentType = response.headers.get("content-type");
       if (response.status === 403) {
         await response.body?.cancel();
         return runScraper(true);
       }
-      if (response.status === 401 || response.status === 402) {
-        const body = await readCapped(response, maxBytes);
-        writeDoc(fetchedDir, base.hash, body, null);
-        return {
-          ...base,
-          bytes: body.byteLength,
-          contentType,
-          finalUrl: response.url || null,
-          reason: `HTTP ${response.status}`,
-          status: "paywalled",
-        };
-      }
-      if (!response.ok) {
+      if (!response.ok && response.status !== 401 && response.status !== 402) {
         return {
           ...base,
           bytes: 0,
-          contentType,
+          contentType: response.headers.get("content-type"),
           finalUrl: response.url || null,
           reason: `HTTP ${response.status}`,
           status: "unreachable",
         };
       }
-      const buffer = await readCapped(response, maxBytes);
-      const isPdf = (contentType ?? "").toLowerCase().includes("application/pdf");
-      const text = isPdf ? null : extractText(buffer.toString("utf8"));
-      if (text === "") return runScraper(true);
-      writeDoc(fetchedDir, base.hash, buffer, text);
-      if (isPdf) {
-        const rawPath = path.join(fetchedDir, `${base.hash}.raw`);
-        const text = await pdfText(rawPath);
-        if (text === null) {
-          return {
-            ...base,
-            bytes: buffer.byteLength,
-            contentType,
-            finalUrl: response.url || null,
-            reason: "PDF stored; no text extraction available",
-            status: "binary-unreadable",
-          };
-        }
-        fs.writeFileSync(path.join(fetchedDir, `${base.hash}.txt`), text, "utf8");
-      }
-      return {
-        ...base,
-        bytes: buffer.byteLength,
-        contentType,
-        finalUrl: response.url || null,
-        reason: null,
-        status: "ok",
-      };
+      buffer = await readCapped(response, maxBytes);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
@@ -364,6 +347,45 @@ export async function fetchAll(options: FetchEngineOptions): Promise<LedgerEntry
         status: "unreachable",
       };
     }
+    const contentType = response.headers.get("content-type");
+    if (response.status === 401 || response.status === 402) {
+      writeDoc(fetchedDir, base.hash, buffer, null);
+      return {
+        ...base,
+        bytes: buffer.byteLength,
+        contentType,
+        finalUrl: response.url || null,
+        reason: `HTTP ${response.status}`,
+        status: "paywalled",
+      };
+    }
+    const isPdf = (contentType ?? "").toLowerCase().includes("application/pdf");
+    const text = isPdf ? null : extractText(buffer.toString("utf8"));
+    if (text === "") return runScraper(true);
+    writeDoc(fetchedDir, base.hash, buffer, text);
+    if (isPdf) {
+      const rawPath = path.join(fetchedDir, `${base.hash}.raw`);
+      const text = await pdfText(rawPath);
+      if (text === null) {
+        return {
+          ...base,
+          bytes: buffer.byteLength,
+          contentType,
+          finalUrl: response.url || null,
+          reason: "PDF stored; no text extraction available",
+          status: "binary-unreadable",
+        };
+      }
+      fs.writeFileSync(path.join(fetchedDir, `${base.hash}.txt`), text, "utf8");
+    }
+    return {
+      ...base,
+      bytes: buffer.byteLength,
+      contentType,
+      finalUrl: response.url || null,
+      reason: null,
+      status: "ok",
+    };
   };
 
   // Cross-origin concurrency: each origin's URLs run in one sequential
@@ -392,7 +414,10 @@ export async function fetchAll(options: FetchEngineOptions): Promise<LedgerEntry
     }
   };
   const workerCount = Math.min(MAX_PARALLEL_ORIGINS, queues.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  // Let every writer finish before the caller cleans up a failed staging directory.
+  const outcomes = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+  const failure = outcomes.find((outcome) => outcome.status === "rejected");
+  if (failure) throw failure.reason;
 
   // Deterministic ledger order regardless of completion order.
   const targetIndex = new Map(targets.map((normalized, index) => [normalized, index]));
